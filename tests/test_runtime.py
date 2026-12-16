@@ -57,6 +57,23 @@ class Runtime(unittest.TestCase):
         self.assertIn('message', self.cmd('export', name='link'))
         self.assertEqual(self.cmd('list')['files'], [])
 
+    def test_ready_counts_only_launched_process(self):
+        child = unittest.mock.Mock(pid=17)
+        self.dsh.process = child
+        try:
+            header = 'pid mm_generation native_entries\n'
+            with patch.object(Path, 'read_text', return_value=header+'117 9 999\n17 4 173\n'):
+                self.dsh.status('ready')
+            self.assertEqual(self.events[-1]['aotEntries'], 173)
+            with patch.object(Path, 'read_text', return_value=header+'117 9 999\n'):
+                self.dsh.status('ready')
+            self.assertEqual(self.events[-1]['aotEntries'], 0)
+            with patch.object(Path, 'read_text', side_effect=FileNotFoundError):
+                self.dsh.status('ready')
+            self.assertNotIn('aotEntries', self.events[-1])
+        finally:
+            self.dsh.process = None
+
     def test_diagnostic_does_not_export_child_output(self):
         # Synthetic failure with a private-looking URL. Only a known category can leave the guest.
         binary = self.home/'broken.sh'
