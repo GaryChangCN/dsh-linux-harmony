@@ -15,14 +15,18 @@ def targets(root):
                     'usr/lib/libssh*.so*','usr/lib/libjq.so*','usr/lib/libonig.so*',
                     'usr/lib/libzstd.so*','usr/lib/liblzma.so*','lib/libz.so*','usr/lib/libbrotli*.so*',
                     'usr/lib/libexpat.so*','usr/lib/libcares.so*','usr/lib/libsqlite3.so*',
-                    'opt/dsh/node_modules/**/*.node'))
+                    'opt/dsh/aot/*.node', 'opt/dsh/node_modules/**/*.node'))
     for pattern in patterns:
         for path in sorted(root.glob(pattern)):
             if path.is_symlink() or not path.is_file():
                 continue
+            if path.stat().st_ino in seen:
+                continue
+            if len(str(path.relative_to(root)).encode()) > 94:
+                raise ValueError('Missing short AOT alias for '+path.name)
             with path.open('rb') as f:
                 head = f.read(20)
-            if head[:6] == b'\x7fELF\x02\x01' and head[18:] == b'\xb7\x00' and path.stat().st_ino not in seen:
+            if head[:6] == b'\x7fELF\x02\x01' and head[18:] == b'\xb7\x00':
                 seen.add(path.stat().st_ino)
                 yield str(path.relative_to(root))
 

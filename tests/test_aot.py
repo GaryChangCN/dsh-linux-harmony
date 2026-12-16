@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT/'scripts'))
 sys.path.insert(0, str(ROOT/'runtime'))
 from link import validate
 from aot import targets
+from aliases import aliases
 
 
 class Aot(unittest.TestCase):
@@ -26,6 +27,19 @@ class Aot(unittest.TestCase):
             image.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'different image'):
                 validate(image, pack)
+
+    def test_long_native_addon_keeps_one_short_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = root/'opt/dsh/node_modules'/('long-module-'*8)/'native.node'
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+b'\xb7\x00')
+            (root/'opt/dsh/commands.list').write_text('')
+            aliases(root)
+            aliases(root)
+            name, = targets(root)
+            self.assertLessEqual(len('/'+name), 95)
+            self.assertTrue((root/name).samefile(p))
 
     def test_hard_links_and_scripts(self):
         with tempfile.TemporaryDirectory() as tmp:

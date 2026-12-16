@@ -77,6 +77,7 @@ jobs:
           root="$RUNNER_TEMP/image/root"
           sudo python3 runtime/aot.py "$root" > "$RUNNER_TEMP/elf.list"
           cd third_party/HarmoSail
+          git apply ../../patches/parallel-aot.patch
           git -C upstream apply "$PWD/third_party/kernarium/patches/aot-elf-view.patch"
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
       - name: Seal image and signed-page inputs

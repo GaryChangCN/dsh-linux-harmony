@@ -24,6 +24,9 @@ sudo install -m644 "$hs/kernel/uml/rootfs/resolv.conf" root/etc/resolv.conf
 echo '127.0.0.1 localhost' | sudo tee root/etc/hosts >/dev/null
 echo 'dsh-linux' | sudo tee root/etc/hostname >/dev/null
 sudo python3 "$hs/scripts/harness-notices.py" "$out/root/opt/dsh"
+# UMLAOT16 names are limited to 95 bytes. Keep package paths intact and
+# give long native module names an immutable short alias on the same inode.
+sudo python3 "$repo/runtime/aliases.py" root
 sudo mkfs.erofs --quiet -zlz4 alpine.erofs root
 sudo fsck.erofs alpine.erofs
 sudo chown "$(id -u):$(id -g)" alpine.erofs

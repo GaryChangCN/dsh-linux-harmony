@@ -1,0 +1,82 @@
+--- a/scripts/build-debian-aot.py
++++ b/scripts/build-debian-aot.py
+@@ -9,6 +9,8 @@
+ from pathlib import Path
+ import re
+ import struct
++import multiprocessing
++import os
+ import sys
+
+
+@@ -21,7 +23,13 @@
+     return "{" + ",".join(str(x) for x in bytes.fromhex(hex_string)) + "}"
+
+
++def compile_window(low):
++    # Created before the Linux fork. Only the window offset crosses the queue.
++    return _compile_window(low)
++
++
+ def main():
++    global _compile_window
+     parser = argparse.ArgumentParser(description=__doc__)
+     for name in ("root", "image", "upstream", "out"):
+         parser.add_argument(name, type=Path)
+@@ -186,11 +194,11 @@
+             segment = elf.executable_segment()
+             # Keep the native blob references, entry displacement and guest VAs
+             # within each upstream directory. Index them together by original SHA.
+-            chunk = args.large_elf_window_kib * 1024 if segment.filesz >= 32 * 1024 * 1024 else None
++            chunk = args.large_elf_window_kib * 1024 if segment.filesz >= 2 * 1024 * 1024 else None
+             end = segment.vaddr + segment.filesz
+             starts = range(segment.vaddr // chunk * chunk, end, chunk) if chunk else (segment.vaddr,)
+             functions = elf.functions() if chunk else None
+-            for low in starts:
++            def compile_one(low):
+                 view = windows.Window(elf, segment, functions, release["inputs"]["/" + name],
+                                       max(low, segment.vaddr), min(low+chunk, end)) if chunk else elf
+                 unit = rewrite.build_elf_unit(0, "/" + name, view, False, str(path))
+@@ -200,13 +208,9 @@
+                     raise RuntimeError("unexpected instruction class in Debian AOT")
+                 blob, coverage = rewrite.build_blob([unit], layout, "harmosail-debian-" + system[:32], False,
+                     manifest_sha256=hashlib.sha256(manifest).hexdigest(), system_sha256=system)
+-                origin = output.tell()
+-                if origin % 4096 or origin + len(blob) > 0xffffffff:
+-                    raise RuntimeError("signed pack exceeds the 32-bit page-index format")
+                 record = struct.unpack_from("<I", blob, 20)[0]
+                 pages = struct.unpack_from("<I", blob, record + 180)[0]
+                 at = struct.unpack_from("<I", blob, record + 204)[0]
+-                classes_at = labels.tell()
+                 classes = bytearray([event["step_unknown"]]) * (1024 * pages)
+                 # Inlined accesses can still STEP at runtime (permissions,
+                 # alignment, split pages). Label those exits as memory too.
+@@ -227,12 +231,28 @@
+                     # Dynamic permission, capability and alignment checks are
+                     # emitted separately and never receive this bit.
+                     classes[slot] = 0x80 | event.get(cause, event["step_other"])
++                return blob, coverage, classes, record, pages, at
++
++            _compile_window = compile_one
++            def write_window(result):
++                blob, coverage, classes, record, pages, at = result
++                origin = output.tell()
++                if origin % 4096 or origin + len(blob) > 0xffffffff:
++                    raise RuntimeError("signed pack exceeds the 32-bit page-index format")
++                classes_at = labels.tell()
+                 labels.write(classes)
+                 for page in range(pages):
+                     digest = blob[at+32*page:at+32*(page+1)].hex()
+                     rows.append((digest, origin, record, page, classes_at + 1024 * page))
+                 output.write(blob)
+                 reports.append(coverage["libraries"][0])
++            if chunk:
++                workers = min(4, len(starts), len(os.sched_getaffinity(0)))
++                with multiprocessing.get_context('fork').Pool(workers) as pool:
++                    for result in pool.imap(compile_window, starts):
++                        write_window(result)
++            else:
++                write_window(compile_one(segment.vaddr))
+             if name == cxx_name:
+                 cxx_range = (start_of_image, output.tell())
+             print("Compiled " + name, flush=True)
