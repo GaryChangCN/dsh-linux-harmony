@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Sign a complete debug HAP for one attached, profile-authorized device."""
+"""Sign a debug HAP for a verified USB device or an existing single-device Profile."""
 import argparse
 import json
 import os
@@ -49,6 +49,11 @@ def verify_inputs(hap, profile, cert, target):
     required = ''.join(info['bundle-info']['development-certificate'].split())
     if not required or required not in ''.join(cert.read_text().split()):
         raise ValueError('Profile and certificate do not match.')
+    if target is None:
+        devices = info['debug-info']['device-ids']
+        if len(devices) != 1 or not devices[0]:
+            raise ValueError('Offline signing requires a single-device debug Profile.')
+        return app['minAPIVersion'] % 1000
     output = checked('hdc', '-t', target, 'shell', 'bm', 'get', '-u').decode().split()
     if not output or output[-1] not in info['debug-info']['device-ids']:
         raise ValueError('The connected device is not registered in the debug Profile.')
@@ -57,7 +62,7 @@ def verify_inputs(hap, profile, cert, target):
 
 def sign(args):
     hap = PACKAGES/'DSHLinux-unsigned.hap'
-    target = device()
+    target = None if args.offline else device()
     api = verify_inputs(hap, args.profile, args.cert, target)
     tool = Path(os.environ['DEVECO_SDK_HOME'])/'default/openharmony/toolchains/lib/hap-sign-tool.jar'
     dest = PACKAGES/'DSHLinux-debug-signed.hap'
@@ -94,6 +99,8 @@ def sign(args):
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--offline', action='store_true',
+                        help='Use an existing single-device debug Profile without installing')
     parser.add_argument('--profile', type=Path, default=ROOT/'.local/debug.p7b')
     parser.add_argument('--cert', type=Path, required=True)
     parser.add_argument('--store', type=Path, required=True)

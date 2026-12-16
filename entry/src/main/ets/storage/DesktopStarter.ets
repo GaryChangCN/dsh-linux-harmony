@@ -5,7 +5,7 @@ import guest from 'libharmosail.so';
 
 const directory = 'runtime';
 const immutableResource = 'alpine.erofs.zst';
-// Keep the prototype's Alpine Linux overlay separate. Do not rename this between Alpine updates.
+// Keep the prototype's Debian overlay separate. Do not rename this between Alpine updates.
 const diskName = 'harmosail-vm-dsh-alpine.erofs';
 let pending: Promise<string> | undefined;
 PersistentStorage.persistProp<boolean>('bundledDesktopPrepared', false);

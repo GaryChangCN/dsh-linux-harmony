@@ -31,10 +31,16 @@ class DebugSigning(unittest.TestCase):
                         'bundle-info': {'bundle-name': signing.BUNDLE, 'development-certificate': 'test-cert'},
                         'debug-info': {'device-ids': ['test-phone']}}
 
-    def verify(self):
+    def verify(self, target='usb'):
         with patch.object(signing, 'checked', side_effect=[json.dumps(self.profile), b'udid: test-phone']), \
                 patch.object(signing.time, 'time', return_value=75):
-            return signing.verify_inputs(self.hap, self.hap.parent/'debug.p7b', self.cert, 'usb')
+            return signing.verify_inputs(self.hap, self.hap.parent/'debug.p7b', self.cert, target)
+
+    def test_offline_single_device_only(self):
+        self.assertEqual(self.verify(None), 26)
+        self.profile['debug-info']['device-ids'].append('second-phone')
+        with self.assertRaisesRegex(ValueError, 'single-device'):
+            self.verify(None)
 
     def test_supported_api(self):
         self.assertEqual(self.verify(), 26)

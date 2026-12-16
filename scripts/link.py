@@ -50,11 +50,14 @@ def link(sdk, alpine, output):
         notices['arm64emu-user-'+name+'.txt'] = HS/'third_party/arm64emu-user'/name
     for name in ('LICENSE','COPYRIGHT'):
         notices['libslirp-'+name+'.txt'] = sdk/'net'/name
+    inputs = json.loads((pack/'release.json').read_bytes())['inputs']
+    with compressed.open('rb') as data:
+        stored_sha = digest(data)
     size = image.stat().st_size
     with ZipFile(output/'runtime.tmp', 'w') as archive:
         archive.writestr('format', 'dsh-alpine-aot-v1')
         archive.writestr(MANIFEST, json.dumps(dict(size=size,allocated=size,sha256=sha,
-                                                    compressed=compressed.stat().st_size)))
+                                                    aot=inputs, compressedSha256=stored_sha, compressed=compressed.stat().st_size)))
         archive.write(compressed, DISK)
         for path in LIBRARIES:
             archive.write(output/Path(path).name, path)

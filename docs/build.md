@@ -39,7 +39,7 @@ cp ".work/cloud/$RUN/hap/payload"/DSHLinux-unsigned.hap* .work/packages/
 
 ## 本地调试签名
 
-准备含目标设备、匹配包名的调试 Profile，保存至 `.local/debug.p7b`。连接一台授权手机。分别指定证书链、PKCS#12 密钥库、别名及密码文件。脚本检查 Profile、设备、摘要、完整运行时和签名结果，密钥库与密钥使用同一密码文件。不要把密码写在命令行中。
+准备含目标设备、匹配包名的调试 Profile，保存至 `.local/debug.p7b`。连接一台授权手机。分别指定证书链、PKCS#12 密钥库、别名及密码文件。脚本检查 Profile、设备、摘要、完整运行时和签名结果，密钥库与密钥使用同一密码文件。不要把密码写在命令行中。若设备暂时未连接，已校验且只包含一台设备的调试 Profile 可以加 `--offline` 离线签名，安装时仍需连接对应设备。
 
 ```sh
 python3 scripts/sign-debug.py --cert "$DEBUG_CERT" --store "$DEBUG_STORE" \

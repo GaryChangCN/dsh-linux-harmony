@@ -124,6 +124,9 @@ def main():
     with stage(args.runtime) if args.runtime else nullcontext():
         run('hvigorw', '--mode', 'module', '-p', 'module=entry@default', '-p', 'product=default',
             '-p', 'buildMode=debug', 'assembleHap', '--no-daemon')
+    if args.runtime:
+        from audit import audit
+        audit(OUT)
     package = save_package(bool(args.runtime))
     print('Complete runtime' if args.runtime else 'Compile check only (no Linux)', package)
 
