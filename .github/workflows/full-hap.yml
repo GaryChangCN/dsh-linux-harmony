@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: ARM64 Alpine and Linux SDK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RECIPIENT: ${{ vars.HARMOSAIL_BUILD_RECIPIENT }}
+jobs:
+  alpine:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: imxieyi/Kernarium
+          ref: 9bda5e83127a1d56970eabe15f68be02083cfc22
+          path: third_party/HarmoSail/upstream
+          persist-credentials: false
+      - name: Build Alpine and precompile DSH
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y erofs-utils zstd
+          bash rootfs/build.sh "$RUNNER_TEMP/image"
+      - name: Rewrite guest ELF pages against the final EROFS
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/image/root"
+          sudo python3 runtime/aot.py "$root" > "$RUNNER_TEMP/elf.list"
+          cd third_party/HarmoSail
+          git -C upstream apply "$PWD/third_party/kernarium/patches/aot-elf-view.patch"
+          sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
+      - name: Seal image and signed-page inputs
+        run: bash scripts/seal.sh alpine -C "$RUNNER_TEMP/image" alpine.erofs pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: alpine
+          path: ${{ runner.temp }}/alpine.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      HARMOSAIL_DUAL_CPU: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: imxieyi/Kernarium
+          ref: 9bda5e83127a1d56970eabe15f68be02083cfc22
+          path: third_party/HarmoSail/upstream
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: gregkh/linux
+          ref: f45ed76d6791cf72ff1265ee93511175bbbc2f18
+          path: third_party/HarmoSail/linux
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: sylirre/arm64emu-user
+          ref: 90fe88ca71794d29eecddc4b8925d68b79a2c342
+          path: third_party/HarmoSail/el0-source
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          mkdir -m700 "$RUNNER_TEMP/private"
+          bash third_party/HarmoSail/scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
+          sudo apt-get install -y clang llvm lld flex bison bc libelf-dev libssl-dev musl-tools cpio libglib2.0-dev e2fsprogs erofs-utils squashfs-tools genisoimage dosfstools exfatprogs libdrm-dev meson ninja-build python3-yaml libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers python3-mako libwayland-dev plasma-wayland-protocols python3-asn1crypto python3-cryptography debootstrap debian-archive-keyring gdisk zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
+      - name: Compile headless ARM64 UML and run upstream tests
+        working-directory: third_party/HarmoSail
+        run: |
+          scripts/build-uml-core.sh upstream linux "$RUNNER_TEMP/uml" >"$RUNNER_TEMP/private/kernel.log" 2>&1 || { tail -40 "$RUNNER_TEMP/private/kernel.log"; exit 1; }
+          "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
+      - name: Seal kernel objects and target sources
+        run: bash scripts/seal.sh kernel -C "$RUNNER_TEMP/uml/artifact/full" sdk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kernel
+          path: ${{ runner.temp }}/kernel.cms
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

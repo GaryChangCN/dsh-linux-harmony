@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+apk add --no-cache ca-certificates bash coreutils curl git openssh-client python3 py3-pip nodejs npm libstdc++ ripgrep
+node -e 'const [a,b]=process.versions.node.split(".").map(Number);if(a<24||a===24&&b<9) process.exit(1)'
+adduser -D -s /bin/bash dsh
+mkdir -p /opt/dsh /usr/local/bin /var/lib/dsh /run /tmp /proc /sys /dev
+cd /opt/dsh
+cp /input/lock/package*.json /input/lock/LICENSE-DSH ./
+cp /input/broker/session_agent.py /input/broker/dsh_service.py ./
+install -m755 /input/dsh/launch /usr/local/bin/dsh
+install -m755 /input/rootfs/console /usr/local/bin/dsh-console
+rm -f /sbin/init
+install -m755 /input/rootfs/init /sbin/init
+printf 'hvc0::once:/usr/local/bin/dsh-console\n::shutdown:/bin/sync\n' >/etc/inittab
+mkdir -p /tmp/npm /opt/dsh/v8-cache
+chown dsh:dsh /opt/dsh /tmp/npm /opt/dsh/v8-cache
+su -s /bin/sh dsh -c 'HOME=/tmp/npm npm ci --no-audit --no-fund --prefer-offline'
+chown root:root /opt/dsh
+chown -R root:root /opt/dsh/node_modules
+python3 -m compileall -q -f /opt/dsh/*.py
+rm -rf /tmp/npm
