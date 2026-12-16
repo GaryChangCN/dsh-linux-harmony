@@ -16,7 +16,7 @@ openssl x509 -in .local/transfer/cert.pem -outform DER | openssl base64 -A | gh 
 gh workflow run full-hap.yml --ref main -f component=all
 ```
 
-`kernel` 只构建内核、设备和 SDK，`alpine` 只构建 Alpine、DSH 缓存与绑定该镜像的 AOT 包。默认 all 依次构建二者，再用真实 UML 启动镜像并检查终端、AOT 计数和 DSH 网页。每个组件单独加密，保留一天。使用实际构建的提交和工作流编号下载对应组件。默认仓库见 `scripts/receive.py`，fork 需改成自己的仓库名。下载器验证工作流路径、提交、文件大小及 SHA-256，用同一命令可以续传。
+`kernel` 只构建内核、设备和 SDK，`alpine` 只构建 Alpine、DSH 缓存与绑定该镜像的 AOT 包。默认 all 并行构建内核和 Alpine，等待镜像就绪后生成 AOT 代码包，再用真实 UML 启动镜像并检查终端、AOT 计数和 DSH 网页。每个组件单独加密，保留一天。使用实际构建的提交和工作流编号下载对应组件。默认仓库见 `scripts/receive.py`，fork 需改成自己的仓库名。下载器验证工作流路径、提交、文件大小及 SHA-256，用同一命令可以续传。
 
 ```sh
 python3 scripts/receive.py "$KERNEL_RUN" kernel --ref "$KERNEL_REV" --jobs 8

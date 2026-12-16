@@ -57,12 +57,25 @@ class Runtime(unittest.TestCase):
         self.assertIn('message', self.cmd('export', name='link'))
         self.assertEqual(self.cmd('list')['files'], [])
 
+    def test_diagnostic_does_not_export_child_output(self):
+        # Synthetic failure with a private-looking URL. Only a known category can leave the guest.
+        binary = self.home/'broken.sh'
+        binary.write_text('echo "ENOENT https://invalid.local/?token=never-emit"; exit 7')
+        with patch.object(service, 'COMMAND', ['/bin/sh', str(binary)]):
+            self.dsh.start()
+            self.dsh.process.wait(timeout=3)
+            self.dsh.poll()
+        self.assertEqual(self.events[-1]['reason'], 'exit_7_ENOENT')
+        self.assertNotIn('never-emit', json.dumps(self.events))
+
     def test_broker_follows_replaced_web_pipe(self):
         binary = self.home/'dsh'
         binary.write_text('#!/bin/sh\necho "http://127.0.0.1:8080/?token=mock-$$"\nexec sleep 60\n')
         binary.chmod(0o755)
         launcher = ROOT/'native/terminal/session_agent.py'
-        env = dict(HOME=str(self.home), PATH=f'{self.home}:/bin:/usr/bin', SHELL='/bin/sh')
+        # The init system may not pass /usr/local/bin to the user session.
+        env = dict(HOME=str(self.home), PATH='/bin:/usr/bin', SHELL='/bin/sh',
+                   HS_DSH_LAUNCHER=str(binary))
         with subprocess.Popen([sys.executable, '-S', '-B', '-u', launcher], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, bufsize=0, cwd=self.home, env=env) as proc:
             def receive():
@@ -119,7 +132,9 @@ class Runtime(unittest.TestCase):
             try:
                 self.assertEqual(receive()['kind'], 'ready')
                 send(dict(id='dsh', op='start_dsh'))
-                self.assertEqual(receive()['phase'], 'failed')
+                error = receive()
+                self.assertEqual(error['phase'], 'failed')
+                self.assertEqual(error['reason'], 'spawn_2')
                 send(dict(id='1', op='open'))
                 self.assertEqual(receive()['kind'], 'opened')
                 shell('1', b'pwd')
