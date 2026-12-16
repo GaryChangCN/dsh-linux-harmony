@@ -136,14 +136,23 @@ def boot(runner, library, disk, sample, timings):
 
 
 def main():
-    runner, library, image, report = (Path(x).resolve() for x in sys.argv[1:])
+    runner, library, image, report = (Path(x).resolve() for x in sys.argv[1:5])
     timings = {}
+    if len(sys.argv) == 6:
+        # Pair trials on one runner, with a fresh writable disk each time.
+        wide = Path(sys.argv[5]).resolve()
+        trials = [('wide1', wide), ('stock1', library), ('stock2', library), ('wide2', wide)]
+    else:
+        trials = [('first', library), ('reopen', library)]
     with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
-        disk = Path(tmp)/'harmosail-vm-dsh-alpine.erofs'
-        os.link(image, disk)
-        for sample in ('first', 'reopen'):
+        for sample, engine in trials:
+            folder = Path(tmp)/('first' if sample == 'reopen' else sample)
+            disk = folder/'harmosail-vm-dsh-alpine.erofs'
+            if sample != 'reopen':
+                folder.mkdir()
+                os.link(image, disk)
             try:
-                boot(runner, library, disk, sample, timings)
+                boot(runner, engine, disk, sample, timings)
             finally:
                 report.write_text(json.dumps(timings))
         for sample, record in timings.items():

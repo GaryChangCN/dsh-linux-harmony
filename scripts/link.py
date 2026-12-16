@@ -23,7 +23,7 @@ def validate(image, pack):
     return release['system_sha256']
 
 
-def link(sdk, alpine, output):
+def link(sdk, alpine, output, wide=False):
     pack = alpine/'pack'
     image = alpine/'alpine.erofs'
     sha = validate(image, pack)
@@ -33,7 +33,8 @@ def link(sdk, alpine, output):
     for name in ('HARMOSAIL_COMPLETE_BACKEND', 'HARMOSAIL_VIRGL_PREFIX', 'HARMOSAIL_AOT_BENCH_TOGGLE'):
         env.pop(name, None)
     output.mkdir(parents=True, exist_ok=True)
-    subprocess.run([sys.executable, HS/'scripts/link-uml-target.py', sdk, output/'libharmosail_linux.so',
+    linker = Path(__file__).with_name('engine.py') if wide else HS/'scripts/link-uml-target.py'
+    subprocess.run([sys.executable, linker, sdk, output/'libharmosail_linux.so',
                     '--ndk', ndk], env=env, check=True)
     for lib, required in [('linux', ('libharmosail_blocks.so', 'harmosail_set_aot_enabled')),
                           ('blocks', ('harmosail_aot_bind_disk', 'harmosail_aot_enters'))]:
@@ -72,5 +73,6 @@ if __name__ == '__main__':
     parser.add_argument('sdk', type=Path)
     parser.add_argument('alpine', type=Path)
     parser.add_argument('--out', type=Path, default=ROOT/'.work/linked')
+    parser.add_argument('--wide-cache', action='store_true', help='Use the 16384-slot AOT comparison build')
     args = parser.parse_args()
-    link(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve())
+    link(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), args.wide_cache)

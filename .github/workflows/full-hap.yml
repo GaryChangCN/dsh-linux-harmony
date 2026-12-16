@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, alpine, kernel, web]
+      compare_cache:
+        description: Compare 512 and 16384 AOT page cache slots in the full guest
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -116,7 +120,13 @@ jobs:
           u="$RUNNER_TEMP/uml"
           lib="$RUNNER_TEMP/guest/libharmosail_linux.so"
           python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
-          python3 tests/guest-smoke.py "$u/run-full" "$lib" "$RUNNER_TEMP/image/alpine.erofs" "$RUNNER_TEMP/private/timings.json"
+          variants=()
+          if [[ "${{ inputs.compare_cache }}" == true ]]; then
+            wide="$RUNNER_TEMP/wide/libharmosail_linux.so"
+            python3 scripts/engine.py "$u/artifact/full/sdk" "$wide"
+            variants+=("$wide")
+          fi
+          python3 tests/guest-smoke.py "$u/run-full" "$lib" "$RUNNER_TEMP/image/alpine.erofs" "$RUNNER_TEMP/private/timings.json" "${variants[@]}"
       - name: Seal startup measurements
         if: always() && (inputs.component == 'all' || inputs.component == 'web')
         run: |
@@ -145,14 +155,14 @@ jobs:
           echo "DEVECO_HOME=$RUNNER_TEMP/harmony/command-line-tools" >> "$GITHUB_ENV"
           echo "DEVECO_SDK_HOME=$RUNNER_TEMP/harmony/command-line-tools/sdk" >> "$GITHUB_ENV"
       - name: Cross-link and package unsigned HAP
-        if: inputs.component == 'all' && env.DEVECO_HOME != ''
+        if: inputs.component == 'all' && !inputs.compare_cache && env.DEVECO_HOME != ''
         run: |
           python3 scripts/link.py "$RUNNER_TEMP/uml/artifact/full/sdk" "$RUNNER_TEMP/image"
           export PATH="$DEVECO_HOME/bin:$DEVECO_HOME/tool/node/bin:$PATH"
           python3 scripts/build.py --runtime .work/linked/runtime.zip
           bash scripts/seal.sh hap -C .work/packages DSHLinux-unsigned.hap DSHLinux-unsigned.hap.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.component == 'all' && env.DEVECO_HOME != ''
+        if: inputs.component == 'all' && !inputs.compare_cache && env.DEVECO_HOME != ''
         with:
           name: hap
           path: ${{ runner.temp }}/hap.cms
