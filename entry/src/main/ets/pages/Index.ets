@@ -17,6 +17,7 @@ import { savePrivacyConsent } from '../privacy/PrivacyPolicy';
 PersistentStorage.persistProp<number>('dshMemory', 1536);
 PersistentStorage.persistProp<number>('dshCpus', 0);
 const ORIGIN = WEB_ORIGIN + '/';
+let engineStarted = false;
 
 @Entry
 @Component
@@ -163,6 +164,13 @@ struct Index {
       this.milestone = Date.now();
       guest.terminalStart(ctx.filesDir, this.memory, 0, disk, false, this.cpus);
       this.phase = 'linux';
+      // Main thread only, after consent. Let the kernel run while ArkWeb loads.
+      if (!engineStarted) {
+        engineStarted = true;
+        try { webview.WebviewController.initializeWebEngine(); } catch (_) {
+          // Web can initialize the engine itself at first render.
+        }
+      }
       this.deadline = Date.now() + 180000;
       this.timer = setInterval(() => {
         try { this.poll(); } catch (_) {
@@ -207,7 +215,8 @@ struct Index {
       this.milestone = Date.now();
       this.online = true;
       this.phase = 'starting';
-      this.sessions.requestSystemInfo();
+      if (this.tab === 3) this.sessions.requestSystemInfo();
+      if (this.tab === 2) this.sessions.ensureShell();
       if (this.tab === 1) this.listFiles();
     }
     const items = this.sessions.sessions;
@@ -228,9 +237,10 @@ struct Index {
       this.selectedShell = active.id;
     }
     this.ended = active.exited;
+    if (this.tab !== 2) return;
     const next = active.line.history.map((run: TerminalRun) => run.text).join('') +
       (active.line.hasHistory ? '\n' : '') + active.line.line.map((run: TerminalRun) => run.text).join('');
-    if (this.tab === 2 && (switched || next !== this.output)) {
+    if (switched || next !== this.output) {
       setTimeout((): void => { if (this.tab === 2) this.scroll.scrollEdge(Edge.Bottom); }, 30);
     }
     this.output = next;
@@ -335,7 +345,10 @@ struct Index {
   private select(tab: number): void {
     this.tab = tab;
     if (tab === 1) this.listFiles();
-    if (tab === 2) this.terminalChanged();
+    if (tab === 2) {
+      this.sessions.ensureShell();
+      this.terminalChanged();
+    }
     if (tab === 3) this.sessions.requestSystemInfo();
   }
 

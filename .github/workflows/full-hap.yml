@@ -7,7 +7,7 @@ on:
         description: Build both components or just one
         type: choice
         default: all
-        options: [all, alpine, kernel]
+        options: [all, alpine, kernel, web]
 permissions:
   contents: read
 env:
@@ -30,14 +30,14 @@ jobs:
           path: third_party/HarmoSail/upstream
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        if: inputs.component != 'alpine'
+        if: inputs.component == 'kernel' || inputs.component == 'all'
         with:
           repository: gregkh/linux
           ref: f45ed76d6791cf72ff1265ee93511175bbbc2f18
           path: third_party/HarmoSail/linux
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        if: inputs.component != 'alpine'
+        if: inputs.component == 'kernel' || inputs.component == 'all'
         with:
           repository: sylirre/arm64emu-user
           ref: 90fe88ca71794d29eecddc4b8925d68b79a2c342
@@ -47,19 +47,19 @@ jobs:
         run: |
           mkdir -m700 "$RUNNER_TEMP/private"
           bash third_party/HarmoSail/scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
-          if [[ "${{ inputs.component }}" == alpine ]]; then sudo apt-get install -y erofs-utils zstd; exit; fi
+          if [[ "${{ inputs.component }}" == alpine || "${{ inputs.component }}" == web ]]; then sudo apt-get install -y erofs-utils zstd; exit; fi
           sudo apt-get install -y clang llvm lld flex bison bc libelf-dev libssl-dev musl-tools cpio libglib2.0-dev e2fsprogs erofs-utils squashfs-tools genisoimage dosfstools exfatprogs libdrm-dev meson ninja-build python3-yaml libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers python3-mako libwayland-dev plasma-wayland-protocols python3-asn1crypto python3-cryptography debootstrap debian-archive-keyring gdisk zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
       - name: Compile headless ARM64 UML and run upstream tests
-        if: inputs.component != 'alpine'
+        if: inputs.component == 'kernel' || inputs.component == 'all'
         working-directory: third_party/HarmoSail
         run: |
           scripts/build-uml-core.sh upstream linux "$RUNNER_TEMP/uml" >"$RUNNER_TEMP/private/kernel.log" 2>&1 || { tail -40 "$RUNNER_TEMP/private/kernel.log"; exit 1; }
           "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
       - name: Seal kernel objects and target sources
-        if: inputs.component != 'alpine'
+        if: inputs.component == 'kernel' || inputs.component == 'all'
         run: bash scripts/seal.sh kernel -C "$RUNNER_TEMP/uml/artifact/full" sdk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.component != 'alpine'
+        if: inputs.component == 'kernel' || inputs.component == 'all'
         with:
           name: kernel
           path: ${{ runner.temp }}/kernel.cms
@@ -70,8 +70,18 @@ jobs:
         if: inputs.component != 'kernel'
         run: |
           bash rootfs/build.sh "$RUNNER_TEMP/image"
+      - name: Compare Node startup with the read-only V8 cache in native Alpine
+        if: inputs.component == 'web'
+        timeout-minutes: 6
+        run: |
+          docker run --rm --network none --user dsh --read-only --tmpfs /tmp:mode=1777,exec \
+            -v "$PWD/tests/web-speed.py:/input/test.py:ro" \
+            -v "$RUNNER_TEMP/image/root/opt/dsh/v8-cache:/opt/dsh/v8-cache:ro" \
+            -e PYTHONPATH=/opt/dsh -e USER=dsh -e SHELL=/bin/bash \
+            dsh-installed /usr/bin/python3 -B /input/test.py >"$RUNNER_TEMP/private/timings.json"
+          echo "Verified V8 cache reuse and HTML handoff on fresh profiles"
       - name: Rewrite guest ELF pages against the final EROFS
-        if: inputs.component != 'kernel'
+        if: inputs.component == 'alpine' || inputs.component == 'all'
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/image/root"
@@ -81,10 +91,10 @@ jobs:
           git -C upstream apply "$PWD/third_party/kernarium/patches/aot-elf-view.patch"
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
       - name: Seal image and signed-page inputs
-        if: inputs.component != 'kernel'
+        if: inputs.component == 'alpine' || inputs.component == 'all'
         run: bash scripts/seal.sh alpine -C "$RUNNER_TEMP/image" alpine.erofs pack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.component != 'kernel'
+        if: inputs.component == 'alpine' || inputs.component == 'all'
         with:
           name: alpine
           path: ${{ runner.temp }}/alpine.cms
@@ -103,13 +113,13 @@ jobs:
           python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
           python3 tests/guest-smoke.py "$u/run-full" "$lib" "$RUNNER_TEMP/image/alpine.erofs" "$RUNNER_TEMP/private/timings.json"
       - name: Seal startup measurements
-        if: always() && inputs.component == 'all'
+        if: always() && (inputs.component == 'all' || inputs.component == 'web')
         run: |
           if test -f "$RUNNER_TEMP/private/timings.json"; then
             bash scripts/seal.sh timings -C "$RUNNER_TEMP/private" timings.json
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && inputs.component == 'all'
+        if: always() && (inputs.component == 'all' || inputs.component == 'web')
         with:
           name: timings
           path: ${{ runner.temp }}/timings.cms

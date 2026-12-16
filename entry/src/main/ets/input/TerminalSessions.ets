@@ -100,6 +100,7 @@ export class TerminalSessions {
   }
 
   private nextId: number = 1;
+  private opening: number = 0;
   private queue: string[] = [];
   private base64: util.Base64Helper = new util.Base64Helper();
   private sequence: number = 0;
@@ -120,8 +121,13 @@ export class TerminalSessions {
     return this.sessions.find((session: TerminalSession) => session.id === this.activeId);
   }
 
+  ensureShell(): void {
+    if (!this.sessions.length && !this.opening) this.create();
+  }
+
   create(): void {
-    if (!this.ready || this.sessions.length >= 8) return;
+    if (!this.ready || this.sessions.length + this.opening >= 8) return;
+    this.opening++;
     const id = String(this.nextId++);
     this.enqueue({ op: 'open', id: id });
   }
@@ -204,9 +210,9 @@ export class TerminalSessions {
     } else if (event.kind === 'ready') {
       this.ready = true;
       this.service('start_dsh');
-      this.create();
       this.changed();
     } else if (event.kind === 'opened') {
+      this.opening = Math.max(0, this.opening - 1);
       const id = event.id;
       this.sessions.push(new TerminalSession(id, (reply: string) => { this.send(reply, id); }));
       this.select(id);
@@ -223,6 +229,7 @@ export class TerminalSessions {
     } else if (event.kind === 'status') {
       this.closeStatus(event.id, event.busy === true);
     } else if (event.kind === 'error') {
+      this.opening = Math.max(0, this.opening - 1);
       this.error(event.message || '终端操作失败');
     }
   }
