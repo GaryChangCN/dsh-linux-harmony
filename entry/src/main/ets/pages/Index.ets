@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink } from '../runtime/BrowserLinks';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode } from '@kit.ArkUI';
@@ -18,6 +19,10 @@ PersistentStorage.persistProp<number>('dshMemory', 1536);
 PersistentStorage.persistProp<number>('dshCpus', 0);
 const ORIGIN = WEB_ORIGIN + '/';
 let engineStarted = false;
+
+function elapsedMs(): number {
+  return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+}
 
 @Entry
 @Component
@@ -57,6 +62,9 @@ struct Index {
   @State serviceMs: number = 0;
   @State pageMs: number = 0;
   private milestone: number = 0;
+  private startedAt: number = 0;
+  @State restartSample: boolean = false;
+  @State totalMs: number = 0;
   private sessions: TerminalSessions = this.newChannel();
 
   private reload(): void {
@@ -134,7 +142,9 @@ struct Index {
     this.phase = 'disk';
     this.detail = '';
     this.diskMs = this.linuxMs = this.serviceMs = this.pageMs = 0;
-    this.milestone = Date.now();
+    this.startedAt = this.milestone = elapsedMs();
+    this.totalMs = 0;
+    this.restartSample = false;
     this.output = '';
     this.input = '';
     this.shellIds = [];
@@ -160,8 +170,8 @@ struct Index {
       if (t !== this.ticket) return;
       const warning = startSpaceNotice(ctx.filesDir, ctx.cacheDir, disk);
       if (warning) throw new Error(warning);
-      this.diskMs = Date.now() - this.milestone;
-      this.milestone = Date.now();
+      this.diskMs = elapsedMs() - this.milestone;
+      this.milestone = elapsedMs();
       guest.terminalStart(ctx.filesDir, this.memory, 0, disk, false, this.cpus);
       this.phase = 'linux';
       // Main thread only, after consent. Let the kernel run while ArkWeb loads.
@@ -171,7 +181,7 @@ struct Index {
           // Web can initialize the engine itself at first render.
         }
       }
-      this.deadline = Date.now() + 180000;
+      this.deadline = elapsedMs() + 180000;
       this.timer = setInterval(() => {
         try { this.poll(); } catch (_) {
           guest.terminalStop();
@@ -199,11 +209,11 @@ struct Index {
       return;
     }
     this.lowSpace = guest.terminalSpacePaused();
-    if (this.lowSpace) { this.deadline = Date.now() + 180000; return; }
+    if (this.lowSpace) { this.deadline = elapsedMs() + 180000; return; }
     // The Alpine console starts the broker directly. No prompt matching or
     // shell input is needed, including when the first frame spans several reads.
     this.sessions.read(guest.terminalRead());
-    if (!this.online && Date.now() > this.deadline) {
+    if (!this.online && elapsedMs() > this.deadline) {
       guest.terminalStop();
       this.failure('未收到 Alpine Linux 控制通道的响应，请重试。');
     }
@@ -211,8 +221,8 @@ struct Index {
 
   private terminalChanged(): void {
     if (!this.online && this.sessions.ready) {
-      this.linuxMs = Date.now() - this.milestone;
-      this.milestone = Date.now();
+      this.linuxMs = elapsedMs() - this.milestone;
+      this.milestone = elapsedMs();
       this.online = true;
       this.phase = 'starting';
       if (this.tab === 3) this.sessions.requestSystemInfo();
@@ -249,11 +259,10 @@ struct Index {
   private serviceChanged(event: BrokerEvent): void {
     this.phase = event.phase ?? 'failed';
     if (this.phase === 'starting') {
-      this.milestone = Date.now();
       this.pageMs = this.serviceMs = 0;
     } else if (this.phase === 'ready') {
-      this.serviceMs = Date.now() - this.milestone;
-      this.milestone = Date.now();
+      this.serviceMs = elapsedMs() - this.milestone;
+      this.milestone = elapsedMs();
     }
     this.detail = event.message ?? '';
     this.webError = false;
@@ -273,7 +282,7 @@ struct Index {
     if (this.webError) {
       this.reload();
     } else if (this.online) {
-      this.sessions.service('restart_dsh');
+      this.restartService();
     } else {
       this.boot();
     }
@@ -357,13 +366,22 @@ struct Index {
     else this.toast('终端还未就绪，或输入内容过长');
   }
 
+  private restartService(): void {
+    this.startedAt = this.milestone = elapsedMs();
+    this.restartSample = true;
+    this.totalMs = this.pageMs = this.serviceMs = 0;
+    this.sessions.service('restart_dsh');
+  }
+
   private confirm(restart: boolean): void {
     this.getUIContext().showAlertDialog({
       title: restart ? '重启 DSH？' : '停止 DSH？',
       message: '正在执行的 AI 任务会中断，Alpine Linux 和独立终端会继续运行。',
       primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: restart ? '重启' : '停止', action: () =>
-        this.sessions.service(restart ? 'restart_dsh' : 'stop_dsh') }
+      secondaryButton: { value: restart ? '重启' : '停止', action: () => {
+        if (restart) this.restartService();
+        else this.sessions.service('stop_dsh');
+      } }
     });
   }
 
@@ -449,7 +467,9 @@ struct Index {
         })
         .onPageEnd((e) => {
           if (!this.pageMs && e.url.startsWith(ORIGIN) && !e.url.includes('token=')) {
-            this.pageMs = Date.now() - this.milestone;
+            const end = elapsedMs();
+            this.pageMs = end - this.milestone;
+            this.totalMs = end - this.startedAt;
           }
         })
         .onRenderExited(() => { this.webError = true; })
@@ -597,9 +617,11 @@ struct Index {
           }
         }.backgroundColor(this.p.surface).padding(16).borderRadius(16).width('100%')
         if (this.online) {
-          this.note('镜像准备 ' + this.diskMs + ' ms · Linux ' + this.linuxMs + ' ms' +
+          this.note((this.restartSample ? '重启服务' :
+            '镜像准备 ' + this.diskMs + ' ms · Linux ' + this.linuxMs + ' ms') +
             (this.serviceMs ? ' · DSH ' + this.serviceMs + ' ms' : '') +
-            (this.pageMs ? ' · 页面加载 ' + this.pageMs + ' ms' : ''))
+            (this.pageMs ? ' · 页面加载 ' + this.pageMs + ' ms' : '') +
+            (this.totalMs ? ' · 合计 ' + this.totalMs + ' ms' : ''))
         }
         this.note(this.notice)
         Text('下次启动 Alpine Linux 时生效').fontColor(this.p.foreground).fontWeight(FontWeight.Medium).fontSize(16)
