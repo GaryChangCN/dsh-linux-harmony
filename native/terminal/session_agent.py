@@ -165,10 +165,20 @@ def main():
             raise ValueError('Unsupported request')
 
     dsh = DshService(emit)
+    observed = None
     emit('ready', limit=MAX_SESSIONS)
     try:
         while True:
             dsh.poll()
+            # Wake on the first Web URL instead of waiting for a polling tick.
+            # epoll drops closed pipes, but the Python selector retains their IDs.
+            current = dsh.process.stdout if dsh.process else None
+            if current is not observed:
+                if observed is not None:
+                    selector.unregister(observed)
+                if current is not None:
+                    selector.register(current, selectors.EVENT_READ, dsh)
+                observed = current
             if outgoing:
                 try:
                     count = os.write(1, outgoing[:16384])
@@ -207,6 +217,9 @@ def main():
                             command(json.loads(line))
                         except (ValueError, TypeError, OSError) as error:
                             emit('error', message=str(error))
+                elif key.data is dsh:
+                    # The next poll drains the pipe, including EOF and restart.
+                    continue
                 elif len(outgoing) < 262144:
                     session = key.data
                     # A close request in the same select batch can unregister

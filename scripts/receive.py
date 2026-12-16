@@ -112,6 +112,7 @@ def receive(run_id, component, pin, keys, jobs=4):
             tar.extractall(unpack, filter='data')
         expected = {'kernel': ('sdk/kernel.o', 'sdk/blocks/bridge.cpp'),
                     'alpine': ('alpine.erofs', 'pack/release.json', 'pack/blob.bin'),
+                    'timings': ('timings.json',),
                     'hap': ('DSHLinux-unsigned.hap', 'DSHLinux-unsigned.hap.sha256')}
         for key in expected[component]:
             if not (unpack/key).stat().st_size:
@@ -124,7 +125,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=int)
-    parser.add_argument('component', choices=('alpine', 'kernel', 'hap'))
+    parser.add_argument('component', choices=('alpine', 'kernel', 'hap', 'timings'))
     parser.add_argument('--ref', default='HEAD', help='Local reviewed git revision of the workflow run')
     parser.add_argument('--keys', type=Path, default=ROOT/'.local/transfer')
     parser.add_argument('--jobs', type=int, choices=range(1, 33), default=4, metavar='1..32')

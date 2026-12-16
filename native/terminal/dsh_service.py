@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Run inside the Debian serial broker. Never send stdout or stderr to the UI."""
+"""Run inside the Linux serial broker. Never send stdout or stderr to the UI."""
 import base64
 import os
 import json
