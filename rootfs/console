@@ -1,4 +1,11 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 set -eu
 cd /home/dsh
-exec su -s /bin/bash dsh -c 'exec /usr/bin/python3 -S -B -u /opt/dsh/session_agent.py'
+# BusyBox init sets its own PATH. Establish the user session after dropping UID.
+exec su -s /bin/sh dsh -c '
+    export HOME=/home/dsh USER=dsh LOGNAME=dsh SHELL=/bin/bash
+    export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin TERM=xterm-256color LANG=C.UTF-8
+    export HS_DSH_LAUNCHER=/usr/local/bin/dsh
+    exec /usr/bin/python3 -S -B -u /opt/dsh/session_agent.py
+'

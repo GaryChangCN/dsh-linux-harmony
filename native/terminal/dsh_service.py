@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 PUBLIC = 'http://127.0.0.1:8080'
-COMMAND = ['dsh', 'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
+COMMAND = [os.environ.get('HS_DSH_LAUNCHER', 'dsh'), 'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
            '--public-url', PUBLIC, '--trusted-host', '127.0.0.1:8080']
 MAX_FILE = 32 * 1024 * 1024
 CHUNK = 12288
@@ -30,13 +30,16 @@ class DshService:
         self.restart = False
         self.tail = b''
         self.url = ''
+        self.reason = ''
 
     def status(self, phase, message=''):
-        self.emit('dsh', phase=phase, message=message, url=self.url)
+        self.emit('dsh', phase=phase, message=message, url=self.url,
+                  reason=self.reason if phase == 'failed' else '')
 
     def start(self):
         if self.process:
             return
+        self.reason = ''
         try:
             # The web profile picks Documents independently of cwd. Pass this
             # overlay before the first web flag, leaving the user profile intact.
@@ -51,7 +54,8 @@ class DshService:
             os.set_blocking(self.process.stdout.fileno(), False)
             self.deadline = time.monotonic() + 180
             self.status('starting')
-        except OSError:
+        except OSError as exc:
+            self.reason = 'spawn_' + str(exc.errno)
             if self.patch:
                 self.patch.close()
             self.status('failed', '无法启动 dsh，请在终端检查 dsh --version 和工作目录。')
@@ -83,6 +87,11 @@ class DshService:
             self.kill(signal.SIGKILL)
         data = proc.stdout.read(16384)
         if data and not self.url and not self.stop_at:
+            for tag in (b'EADDRNOTAVAIL', b'EADDRINUSE', b'EACCES', b'ENOENT', b'ENOMEM',
+                        b'ERR_MODULE_NOT_FOUND', b'ERR_DLOPEN_FAILED', b'ENOSYS', b'EPERM',
+                        b'not found', b'Permission denied', b'Fatal error', b'Out of memory'):
+                if tag in data:
+                    self.reason = tag.decode().replace(' ', '_')
             self.tail = (self.tail + data)[-32768:]
             lines = self.tail.split(b'\n')
             self.tail = lines.pop()
@@ -109,6 +118,7 @@ class DshService:
         elif stopped and self.deadline:
             self.status('stopped')
         else:
+            self.reason = ('timeout' if not self.deadline else 'exit_' + str(proc.returncode)) + '_' + self.reason
             self.status('failed', 'DSH 启动超时。' if not self.deadline else
                         'DSH 已退出。请检查 8080 端口和 dsh 安装状态。')
 

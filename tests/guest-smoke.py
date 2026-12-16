@@ -5,6 +5,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import select
 import subprocess
 import sys
@@ -55,7 +56,10 @@ def boot(runner, library, disk, sample, timings):
                     continue
                 event = json.loads(line.partition(b'\x1eHS1 ')[2])
                 if event['kind'] == 'error' or event.get('phase') == 'failed':
-                    raise RuntimeError('Broker error during '+kind)
+                    reason = event.get('reason', '')
+                    if not re.fullmatch(r'(?:spawn_\d+|(?:exit_-?\d+|timeout)_[A-Za-z_]{0,32})', reason):
+                        reason = 'request_rejected'
+                    raise RuntimeError('Broker error during '+kind+' ('+reason+')')
                 if event['kind'] != kind:
                     continue
                 if kind == 'dsh' and event['phase'] != phase:

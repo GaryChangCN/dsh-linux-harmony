@@ -53,8 +53,13 @@ jobs:
         if: inputs.component == 'kernel' || inputs.component == 'all'
         working-directory: third_party/HarmoSail
         run: |
+          if [[ "${{ inputs.component }}" == all ]]; then
+            (cd "$GITHUB_WORKSPACE" && bash rootfs/build.sh "$RUNNER_TEMP/image") &
+            alpine=$!
+          fi
           scripts/build-uml-core.sh upstream linux "$RUNNER_TEMP/uml" >"$RUNNER_TEMP/private/kernel.log" 2>&1 || { tail -40 "$RUNNER_TEMP/private/kernel.log"; exit 1; }
           "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
+          if [[ -n "${alpine:-}" ]]; then wait "$alpine"; fi
       - name: Seal kernel objects and target sources
         if: inputs.component == 'kernel' || inputs.component == 'all'
         run: bash scripts/seal.sh kernel -C "$RUNNER_TEMP/uml/artifact/full" sdk
@@ -67,7 +72,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - name: Build Alpine and precompile DSH
-        if: inputs.component != 'kernel'
+        if: inputs.component == 'alpine' || inputs.component == 'web'
         run: |
           bash rootfs/build.sh "$RUNNER_TEMP/image"
       - name: Compare Node startup with the read-only V8 cache in native Alpine
