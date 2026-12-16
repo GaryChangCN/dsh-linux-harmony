@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
-apk add --no-cache ca-certificates bash coreutils curl git openssh-client python3 py3-pip nodejs npm libstdc++ ripgrep
+apk add --no-cache ca-certificates bash coreutils curl git openssh-client python3 py3-pip nodejs npm libstdc++ ripgrep gcompat
 apk add --no-cache --virtual .dsh-build build-base cmake ninja nodejs-dev linux-headers
 node -e 'const [a,b]=process.versions.node.split(".").map(Number);if(a<24||a===24&&b<9) process.exit(1)'
 adduser -D -s /bin/bash dsh
@@ -17,6 +17,7 @@ printf 'hvc0::once:/usr/local/bin/dsh-console\n::shutdown:/bin/sync\n' >/etc/ini
 mkdir -p /tmp/npm /opt/dsh/v8-cache
 chown dsh:dsh /opt/dsh /tmp/npm /opt/dsh/v8-cache
 su -s /bin/sh dsh -c 'HOME=/tmp/npm npm_config_nodedir=/usr npm ci --no-audit --no-fund --prefer-offline'
+find /opt/dsh/node_modules -type f \( -name '*.js.map' -o -name '*.d.ts.map' \) -delete
 chown root:root /opt/dsh
 chown -R root:root /opt/dsh/node_modules
 python3 -m compileall -q -f /opt/dsh/*.py

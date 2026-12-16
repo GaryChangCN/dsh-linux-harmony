@@ -14,7 +14,7 @@ docker run --name dsh-install -v "$hs/third_party/dsh:/input/lock:ro" -v "$repo/
     -v "$repo/rootfs:/input/rootfs:ro" -v "$repo/dsh:/input/dsh:ro" dsh-base /bin/sh /input/rootfs/install
 docker commit dsh-install dsh-installed >/dev/null
 docker run --network none --name dsh-warm --user dsh --tmpfs /tmp:mode=1777 -v "$repo/dsh:/input:ro" \
-    -e HOME=/tmp/fresh -e PYTHONPATH=/opt/dsh -e NODE_OPTIONS=--require=/input/warm.cjs \
+    -e HOME=/tmp/fresh -e DSH_HOME=/tmp/fresh/.dsh -e USER=dsh -e SHELL=/bin/bash -e PYTHONPATH=/opt/dsh -e NODE_OPTIONS=--require=/input/warm.cjs \
     dsh-installed /usr/bin/python3 -B /input/warm.py
 docker export dsh-warm | sudo tar --numeric-owner -xf - -C root
 sudo chown -R root:root root/opt/dsh/v8-cache

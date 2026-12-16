@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Precompile the actual web graph in a disposable, offline ARM64 home."""
-import os
+import re
 from pathlib import Path
-import signal
 import time
 import urllib.request
 from unittest.mock import patch
@@ -12,6 +11,26 @@ cmd = ['127.0.0.1' if x == '10.0.2.15' else x for x in service.COMMAND]
 with patch.object(service, 'COMMAND', cmd):
     dsh = service.DshService(lambda *args, **kwargs: None)
     dsh.start()
+    # Only synthetic offline image builds reach this code. Never log addresses
+    # or arbitrary CLI output from the user's guest.
+    def report():
+        for line in history.decode(errors='replace').splitlines()[-30:]:
+            if re.search(r'error|exception|not found|denied|failed|cannot', line, re.I):
+                print(re.sub(r'https?://\S+|[A-Za-z0-9_=-]{24,}', '[redacted]', line[:240]))
+
+    history = bytearray()
+    if dsh.process:
+        stream = dsh.process.stdout
+        class Capture:
+            def read(self, size):
+                data = stream.read(size)
+                if data:
+                    history.extend(data)
+                    del history[:-32768]
+                return data
+            def close(self):
+                stream.close()
+        dsh.process.stdout = Capture()
     try:
         for _ in range(600):
             dsh.poll()
@@ -26,6 +45,9 @@ with patch.object(service, 'COMMAND', cmd):
             time.sleep(.1)
         else:
             raise RuntimeError('Web precompile timed out')
+    except Exception:
+        report()
+        raise
     finally:
         dsh.close()
 assert sum(p.is_file() for p in Path('/opt/dsh/v8-cache').rglob('*')) > 50
