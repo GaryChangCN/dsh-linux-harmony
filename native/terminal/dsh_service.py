@@ -33,8 +33,18 @@ class DshService:
         self.reason = ''
 
     def status(self, phase, message=''):
+        extra = {}
+        if phase == 'ready':
+            # Read before another process can reuse the kernel's PID counter slot.
+            try:
+                rows = Path('/proc/harmosail_aot').read_text().splitlines()[1:]
+                extra['aotEntries'] = sum(int(fields[2]) for row in rows
+                                          if (fields := row.split()) and fields[0] == str(self.process.pid))
+                extra['aotTasks'] = len(rows)
+            except (OSError, IndexError, ValueError):
+                pass
         self.emit('dsh', phase=phase, message=message, url=self.url,
-                  reason=self.reason if phase == 'failed' else '')
+                  reason=self.reason if phase == 'failed' else '', **extra)
 
     def start(self):
         if self.process:

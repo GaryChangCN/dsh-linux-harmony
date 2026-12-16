@@ -70,6 +70,7 @@ def boot(runner, library, disk, sample, timings):
                         raise RuntimeError('Guest command failed')
                     if marker not in output:
                         continue
+                    return bytes(output)
                 return event
             raise TimeoutError('Guest timed out at '+kind)
 
@@ -77,13 +78,16 @@ def boot(runner, library, disk, sample, timings):
             # Marker split across printf arguments to exclude terminal echo.
             script += ' && printf "UML_%s\\n" PASS || printf "UML_%s\\n" FAIL\r'
             send('write', data=base64.b64encode(script.encode()).decode())
-            wait('output', 60, b'UML_PASS')
+            return wait('output', 60, b'UML_PASS')
 
         def web(restart=False):
             prefix = 'restart_' if restart else ''
             sent = time.monotonic()
             send('restart_dsh' if restart else 'start_dsh', 'dsh')
-            url = wait('dsh', 210)['url']
+            ready = wait('dsh', 210)
+            record[prefix+'node_entries'] = ready.get('aotEntries', -1)
+            record[prefix+'aot_tasks'] = ready.get('aotTasks', -1)
+            url = ready['url']
             mark(prefix+'service_ms', sent)
             assert url.startswith('http://127.0.0.1:8080/?token=')
             connected = time.monotonic()
@@ -108,13 +112,19 @@ def boot(runner, library, disk, sample, timings):
             send('open')
             wait('opened', 30)
             command('test "$(id -u)" != 0')
-            check = """awk -v p="$p" '$1==p && $3>0 {ok=1} END{exit !ok}' /proc/harmosail_aot"""
-            command('p=; for f in /proc/[0-9]*/exe; do if [ "$(readlink "$f")" = /usr/bin/node ]; '
-                    'then p=${f%/exe}; p=${p##*/}; break; fi; done; '+check)
-            print('DSH process entered AOT code', flush=True)
-            for tool in ('git', 'curl', 'wget'):
-                command(tool+' --version >/dev/null & p=$!; wait "$p" && '+check)
-                print(tool, 'command and AOT entries verified', flush=True)
+            # Use shell builtins only between process exit and reading its slot.
+            # The fixed-size kernel table is indexed by PID modulo 32.
+            for tool in ('git', 'curl', 'wget', 'node'):
+                result = command(tool+' --version >/dev/null & p=$!; wait "$p" && { hits=0; '
+                                 'while read -r pid gen count; do if [ "$pid" = "$p" ]; then hits=$count; fi; '
+                                 'done </proc/harmosail_aot; printf "AOT_%s=%s\\n" '+tool+' "$hits"; }')
+                match = re.search(rb'AOT_'+tool.encode()+rb'=(\d+)', result)
+                record[tool+'_probe'] = int(match[1]) if match else -1
+                print(tool, 'verified' if record[tool+'_probe'] > 0 else 'no AOT evidence', flush=True)
+            # Record whether the actual guest Node can locate the prefilled directory.
+            probe = command("""NODE_COMPILE_CACHE=/opt/dsh/v8-cache node --max-opt=1 --max-semi-space-size=16 -e 'const p=require("module").getCompileCacheDir(); console.log("V8_"+"FILES="+(p?require("fs").readdirSync(p).length:0))'""")
+            match = re.search(rb'V8_FILES=(\d+)', probe)
+            record['cache_files'] = int(match[1]) if match else -1
             if sample == 'first':
                 assert web(True) != token
             send('stop_dsh', 'dsh')
@@ -136,6 +146,12 @@ def main():
                 boot(runner, library, disk, sample, timings)
             finally:
                 report.write_text(json.dumps(timings))
+        for sample, record in timings.items():
+            for key in ('node_entries', 'git_probe', 'curl_probe', 'wget_probe', 'node_probe'):
+                if record[key] <= 0:
+                    raise RuntimeError(f'Missing guest AOT evidence for {sample} {key}')
+            if record['cache_files'] < 50:
+                raise RuntimeError('Guest cannot access precompiled Web cache')
 
 
 if __name__ == '__main__':
