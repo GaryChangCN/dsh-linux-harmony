@@ -2,12 +2,19 @@
 name: ARM64 Alpine and Linux SDK
 on:
   workflow_dispatch:
+    inputs:
+      component:
+        description: Build both components or just one
+        type: choice
+        default: all
+        options: [all, alpine, kernel]
 permissions:
   contents: read
 env:
   RECIPIENT: ${{ vars.HARMOSAIL_BUILD_RECIPIENT }}
 jobs:
   alpine:
+    if: inputs.component != 'kernel'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
@@ -44,6 +51,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
   kernel:
+    if: inputs.component != 'alpine'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     env:
