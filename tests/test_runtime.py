@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: GPL-2.0-only
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'native/terminal'))
+import dsh_service as service
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.events = []
+        self.dsh = service.DshService(lambda kind, **kw: self.events.append(kw), self.home)
+        self.addCleanup(self.dsh.close)
+
+    def cmd(self, op, **kw):
+        self.dsh.request(dict(op=op, seq=1, **kw))
+        return self.events[-1]
+
+    def test_transfer(self):
+        for name, payload in [('空.txt', b''), ('数据 ①.bin', os.urandom(25300))]:
+            self.cmd('import', name=name, size=len(payload))
+            for i in range(0, max(1, len(payload)), service.CHUNK):
+                block = payload[i:i+service.CHUNK]
+                result = self.cmd('write_file', offset=i, data=base64.b64encode(block).decode())
+                self.assertEqual(result['offset'], i+len(block))
+            self.assertIn(name, self.cmd('list')['files'])
+            self.assertIn('message', self.cmd('import', name=name, size=1))
+            self.assertEqual(self.cmd('export', name=name)['size'], len(payload))
+            data = bytearray()
+            while self.dsh.transfer:
+                data.extend(base64.b64decode(self.cmd('read_file', offset=len(data))['data']))
+            self.assertEqual(data, payload)
+
+    def test_partial_and_unsafe_files(self):
+        self.cmd('import', name='x', size=10)
+        self.assertIn('message', self.cmd('write_file', offset=1, data='YQ=='))
+        self.assertFalse(list(self.dsh.root.iterdir()))
+        for name in ('../x', '/tmp/a', '.env', 'sub/file'):
+            self.assertIn('message', self.cmd('import', name=name, size=1))
+        self.assertIn('message', self.cmd('import', name='x', size=service.MAX_FILE+1))
+        (self.dsh.root/'link').symlink_to(ROOT/'LICENSE')
+        self.assertIn('message', self.cmd('export', name='link'))
+        self.assertEqual(self.cmd('list')['files'], [])
+
+    def test_guest_agent(self):
+        with subprocess.Popen([sys.executable, '-u', ROOT/'native/terminal/session_agent.py'], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, bufsize=0, cwd=self.home,
+                              env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh'}) as proc:
+            def receive():
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                row = proc.stdout.readline()
+                self.assertTrue(row.startswith(b'\x1eHS1 '))
+                return json.loads(row[5:])
+            def send(req):
+                proc.stdin.write(json.dumps(req).encode()+b'\n')
+            def expect(ident, kind, text=b''):
+                seen = b''
+                for _ in range(32):
+                    event = receive()
+                    self.assertNotEqual(event['kind'], 'error')
+                    if event['id'] != ident or event['kind'] != kind:
+                        continue
+                    if kind == 'output':
+                        seen += base64.b64decode(event['data'])
+                    if text in seen:
+                        return
+                self.fail('Expected terminal event was not received')
+
+            def shell(ident, line):
+                send(dict(id=ident, op='write', data=base64.b64encode(line+b'\r').decode()))
+            try:
+                self.assertEqual(receive()['kind'], 'ready')
+                send(dict(id='dsh', op='start_dsh'))
+                self.assertEqual(receive()['phase'], 'failed')
+                send(dict(id='1', op='open'))
+                self.assertEqual(receive()['kind'], 'opened')
+                shell('1', b'pwd')
+                expect('1', 'output', b'deepseek-harness/default-workspace')
+                send(dict(id='2', op='open'))
+                expect('2', 'opened')
+                shell('1', b'export SESSION=left; echo 379 > result.txt; echo "$SESSION-done"')
+                expect('1', 'output', b'left-done')
+                shell('2', b'echo "${SESSION:-right}-$(cat result.txt)"')
+                expect('2', 'output', b'right-379')
+                send(dict(id='1', op='close'))
+                expect('1', 'closed')
+                shell('2', b'echo $((379+1))')
+                expect('2', 'output', b'380')
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+
+    @unittest.skipUnless(os.getenv('DSH_TEST_BIN'), 'set DSH_TEST_BIN to run official dsh')
+    def test_web_lifecycle(self):
+        binary = str(Path(os.environ['DSH_TEST_BIN']).resolve())
+        cmd = [binary if arg == 'dsh' else ('127.0.0.1' if arg == '10.0.2.15' else arg)
+               for arg in service.COMMAND]
+        def wait_ready():
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                self.dsh.poll()
+                if self.dsh.url:
+                    return self.dsh.url
+                if not self.dsh.process:
+                    break
+                time.sleep(.05)
+            self.fail('web service did not start')
+        with patch.object(service, 'COMMAND', cmd), patch.dict(os.environ, {
+                'HOME': str(self.home), 'PATH': os.environ['PATH'], 'DSH_HOME': str(self.home/'.dsh')}, clear=True):
+            self.dsh.start()
+            url = wait_ready()
+            self.assertTrue(re.fullmatch(r'http://127\.0\.0\.1:8080/\?token=[\w-]+', url))
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor()).open(url, timeout=10) as res:
+                self.assertEqual(res.status, 200)
+                self.assertNotIn('token=', res.geturl())
+            self.dsh.stop(True)
+            self.assertTrue(wait_ready() != url)
+            self.dsh.stop()
+            for _ in range(150):
+                self.dsh.poll()
+                if not self.dsh.process:
+                    break
+                time.sleep(.05)
+            self.assertEqual(self.events[-1]['phase'], 'stopped')
+
+
+if __name__ == '__main__':
+    unittest.main()

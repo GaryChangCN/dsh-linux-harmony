@@ -1,0 +1,39 @@
+# 构建
+
+本机需要 Python 3.12 以上、Git、GitHub CLI、OpenSSL 3、zstd、pkg-config、Clang 和 HarmonyOS 26 工具链。设置 `DEVECO_SDK_HOME`，将 ohpm 和 hvigorw 加入 PATH。初始化 `git submodule update --init`。构建脚本在工程根目录执行。
+
+## ARM64 构建
+
+在自己的仓库中配置 RSA 接收证书。私钥留在本机，公开证书的 DER Base64 放在 Actions 变量 `HARMOSAIL_BUILD_RECIPIENT`。工件接收密钥和鸿蒙应用签名密钥分开管理。已有密钥时不要覆盖。
+
+```sh
+mkdir -p .local/transfer
+if [ ! -e .local/transfer/key.pem ] && [ ! -e .local/transfer/cert.pem ]; then
+  (umask 077 && openssl req -x509 -newkey rsa:3072 -nodes -days 30 \
+    -subj /CN=DSH-local-build -keyout .local/transfer/key.pem -out .local/transfer/cert.pem)
+fi
+openssl x509 -in .local/transfer/cert.pem -outform DER | openssl base64 -A | gh variable set HARMOSAIL_BUILD_RECIPIENT
+gh workflow run full-hap.yml --ref main -f component=all
+```
+
+`kernel` 只构建内核、设备和 SDK，`alpine` 只构建 Alpine、DSH 缓存与绑定该镜像的 AOT 包。每个组件单独加密，保留一天。使用实际构建的提交和工作流编号下载对应组件。默认仓库见 `scripts/receive.py`，fork 需改成自己的仓库名。下载器验证工作流路径、提交、文件大小及 SHA-256，用同一命令可以续传。
+
+```sh
+python3 scripts/receive.py "$KERNEL_RUN" kernel --ref "$KERNEL_REV" --jobs 8
+python3 scripts/receive.py "$ALPINE_RUN" alpine --ref "$ALPINE_REV" --jobs 8
+python3 scripts/link.py ".work/cloud/$KERNEL_RUN/kernel/payload/sdk" ".work/cloud/$ALPINE_RUN/alpine/payload"
+python3 scripts/build.py --runtime .work/linked/runtime.zip
+```
+
+只使用自己的可信工作流输出。必须匹配鸿舟子模块提交和 ABI。禁止混用不同批次的 Alpine 和 AOT 包。构建后检查 `.work/packages/DSHLinux-unsigned.hap` 和同名 SHA-256 文件。
+
+## 本地调试签名
+
+准备含目标设备、匹配包名的调试 Profile，保存至 `.local/debug.p7b`。连接一台授权手机。分别指定证书链、PKCS#12 密钥库、别名及密码文件。脚本检查 Profile、设备、摘要、完整运行时和签名结果，密钥库与密钥使用同一密码文件。不要把密码写在命令行中。
+
+```sh
+python3 scripts/sign-debug.py --cert "$DEBUG_CERT" --store "$DEBUG_STORE" \
+  --alias "$DEBUG_ALIAS" --password-file "$DEBUG_PASSWORD_FILE"
+hdc -t "$TARGET" install -r .work/packages/DSHLinux-debug-signed.hap &&
+  hdc -t "$TARGET" shell aa start -a EntryAbility -b cn.garychang.dshlinux
+```

@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-2.0-only
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+signing = importlib.import_module('sign-debug')
+
+
+class DebugSigning(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.hap = root/'debug.hap'
+        self.cert = root/'dev.cer'
+        self.cert.write_text('test-cert')
+        with ZipFile(self.hap, 'w') as archive:
+            archive.writestr('module.json', json.dumps({'app': {
+                'bundleName': signing.BUNDLE, 'debug': True, 'minAPIVersion': 260000026}}))
+            for name in [signing.DISK, *signing.LIBRARIES]:
+                archive.writestr(name, b'data')
+        self.hap.with_suffix('.hap.sha256').write_text(hashlib.sha256(self.hap.read_bytes()).hexdigest())
+        self.profile = {'type': 'debug', 'validity': {'not-before': 50, 'not-after': 100},
+                        'bundle-info': {'bundle-name': signing.BUNDLE, 'development-certificate': 'test-cert'},
+                        'debug-info': {'device-ids': ['test-phone']}}
+
+    def verify(self):
+        with patch.object(signing, 'checked', side_effect=[json.dumps(self.profile), b'udid: test-phone']), \
+                patch.object(signing.time, 'time', return_value=75):
+            return signing.verify_inputs(self.hap, self.hap.parent/'debug.p7b', self.cert, 'usb')
+
+    def test_supported_api(self):
+        self.assertEqual(self.verify(), 26)
+
+    def test_reject_invalid_profile(self):
+        for obj, field, value in [
+            (self.profile, 'type', 'release'),
+            (self.profile['bundle-info'], 'bundle-name', 'cn.garychang.harmonsail'),
+            (self.profile['validity'], 'not-after', 75),
+            (self.profile['validity'], 'not-before', 80),
+            (self.profile['bundle-info'], 'development-certificate', 'wrong-cert'),
+            (self.profile['debug-info'], 'device-ids', ['other-phone'])
+        ]:
+            with self.subTest(field=field), patch.dict(obj, {field: value}), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_reject_changed_package(self):
+        with self.hap.open('ab') as f:
+            f.write(b'tampered')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            self.verify()

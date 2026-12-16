@@ -1,0 +1,6 @@
+# 第三方组件
+
+- [HarmoSail](../third_party/HarmoSail) 以 gitlink 固定源码，参见其[第三方说明](../third_party/HarmoSail/docs/third-party.md)。本项目使用 ARM64 UML、网络、VirtIO、Kernarium blocks、arm64emu-user、终端和磁盘解包，不启动桌面合成器。内核和执行器的提交见工作流。
+- Alpine 迷你根文件系统固定至 3.24.2 aarch64，归档校验值见 [rootfs/build.sh](../rootfs/build.sh)。系统软件包来自该分支签名仓库，具体版本随安全更新变化。安装清单见来宾 `/opt/dsh/packages.list`。
+- DeepSeek Harness 和 npm 依赖沿用鸿舟 `third_party/dsh` 的版本与完整性锁。镜像保留包内许可和 `/opt/dsh/DEPENDENCIES.json`、`THIRD-PARTY-NOTICES.txt`。本项目仅对本地 Web 入口做浏览器跳转适配。
+- HAP 附带的声明不取代源码交付。正式分发前核对本次构建的包清单、COPYING、NOTICE、源码与补丁，满足适用的 GPL、LGPL 等再分发条款，并核对 SDK 的使用条件。不要分发调试签名包或个人磁盘。

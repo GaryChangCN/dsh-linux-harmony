@@ -1,0 +1,22 @@
+name: Source checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate guest, packaging and signature checks
+        run: |
+          python3 -m unittest discover -s tests -v
+          bash -n rootfs/build.sh
+          for f in rootfs/console rootfs/init rootfs/install rootfs/tools dsh/launch; do sh -n "$f"; done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check browser handoff
+        run: node --experimental-strip-types tests/browser-links.mjs
