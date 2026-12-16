@@ -57,6 +57,39 @@ class Runtime(unittest.TestCase):
         self.assertIn('message', self.cmd('export', name='link'))
         self.assertEqual(self.cmd('list')['files'], [])
 
+    def test_broker_follows_replaced_web_pipe(self):
+        binary = self.home/'dsh'
+        binary.write_text('#!/bin/sh\necho "http://127.0.0.1:8080/?token=mock-$$"\nexec sleep 60\n')
+        binary.chmod(0o755)
+        launcher = ROOT/'native/terminal/session_agent.py'
+        env = dict(HOME=str(self.home), PATH=f'{self.home}:/bin:/usr/bin', SHELL='/bin/sh')
+        with subprocess.Popen([sys.executable, '-S', '-B', '-u', launcher], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, bufsize=0, cwd=self.home, env=env) as proc:
+            def receive():
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                line = proc.stdout.readline()
+                self.assertTrue(line.startswith(b'\x1eHS1 '))
+                return json.loads(line[5:])
+
+            def request(op, phases):
+                proc.stdin.write(json.dumps(dict(id='dsh', op=op)).encode()+b'\n')
+                for phase in phases:
+                    event = receive()
+                    self.assertEqual(event['phase'], phase)
+                return event['url']
+
+            try:
+                self.assertEqual(receive()['kind'], 'ready')
+                first = request('start_dsh', ['starting', 'ready'])
+                second = request('restart_dsh', ['stopping', 'starting', 'ready'])
+                self.assertNotEqual(first, second)
+                self.assertFalse(request('stop_dsh', ['stopping', 'stopped']))
+                self.assertTrue(request('start_dsh', ['starting', 'ready']))
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=5)
+            self.assertEqual(proc.returncode, 0)
+
     def test_guest_agent(self):
         with subprocess.Popen([sys.executable, '-u', ROOT/'native/terminal/session_agent.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, bufsize=0, cwd=self.home,

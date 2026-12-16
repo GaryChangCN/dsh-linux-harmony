@@ -47,3 +47,14 @@ python3 scripts/sign-debug.py --cert "$DEBUG_CERT" --store "$DEBUG_STORE" \
 hdc -t "$TARGET" install -r .work/packages/DSHLinux-debug-signed.hap &&
   hdc -t "$TARGET" shell aa start -a EntryAbility -b cn.garychang.dshlinux
 ```
+
+## 读取启动测量
+
+```sh
+gh workflow run full-hap.yml --ref main -f component=web
+# 记录该次运行的编号和实际提交，等待任务完成。
+python3 scripts/receive.py "$RUN" timings --ref "$REV"
+cat ".work/cloud/$RUN/timings/payload/timings.json"
+```
+
+完整构建的计时数据也通过 `timings` 独立加密交付。若集成测试中途失败，已记录的阶段仍可读取。不同测试组的口径见[验收步骤](verification.md)。
