@@ -22,11 +22,11 @@ def targets(root):
                 continue
             if path.stat().st_ino in seen:
                 continue
-            if len(str(path.relative_to(root)).encode()) > 94:
-                raise ValueError('Missing short AOT alias for '+path.name)
             with path.open('rb') as f:
                 head = f.read(20)
             if head[:6] == b'\x7fELF\x02\x01' and head[18:] == b'\xb7\x00':
+                if len(str(path.relative_to(root)).encode()) > 94:
+                    raise ValueError('Missing short AOT alias for '+path.name)
                 seen.add(path.stat().st_ino)
                 yield str(path.relative_to(root))
 

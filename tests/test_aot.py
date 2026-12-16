@@ -61,6 +61,8 @@ class Aot(unittest.TestCase):
             p.parent.mkdir(parents=True)
             p.write_bytes(b'\x7fELF\x02\x01'+bytes(12)+b'\xb7\x00')
             (root/'opt/dsh/commands.list').write_text('')
+            # Some dependency tarballs contain prebuilds for unrelated targets.
+            (p.parent/'frame-forwarding.node').write_bytes(b'MZ'+bytes(20))
             aliases(root)
             aliases(root)
             name, = targets(root)
