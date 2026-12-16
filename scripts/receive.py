@@ -42,30 +42,42 @@ def artifact_for(run_id, component, pin):
     return candidates[0]
 
 
-def download(artifact, dest, output, jobs, block=4 * 1024 * 1024):
+def download(artifact, dest, output, jobs, block=None):
     """Resume interrupted transfers. Only a verified archive can be decrypted."""
     total = artifact['size_in_bytes']
     directory = dest / f"chunks-{artifact['id']}"
+    if block is None:
+        # Keep the original chunk layout when resuming an older transfer.
+        small = dest / f"chunks-{artifact['id']}-2m"
+        if small.exists() or (not directory.exists() and jobs >= 8):
+            directory, block = small, 2 * 1024 * 1024
+        else:
+            block = 4 * 1024 * 1024
     directory.mkdir(exist_ok=True)
     endpoint = f"repos/{REPO}/actions/artifacts/{artifact['id']}/zip"
 
     def fetch(begin):
         end = min(total, begin + block)
         path = directory / str(begin)
-        for attempt in range(6):
+        stalled = 0
+        for _ in range(16):
             offset = begin + (path.stat().st_size if path.exists() else 0)
             if offset == end:
                 return path
             if offset > end:
                 raise ValueError(f'Unexpected byte range at {path}')
-            if attempt:
-                time.sleep(2 ** attempt)
+            if stalled >= 6:
+                break
+            if stalled:
+                time.sleep(2 ** stalled)
             with path.open('ab') as target:
                 try:
                     subprocess.run(['gh', 'api', '-H', f'Range: bytes={offset}-{end-1}', endpoint],
-                                   stdout=target, stderr=subprocess.PIPE, timeout=300, check=True)
+                                   stdout=target, stderr=subprocess.PIPE, timeout=150, check=True)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    continue
+                    # The redirect can expire mid-stream. Preserve bytes already written.
+                    pass
+            stalled = 0 if begin + path.stat().st_size > offset else stalled + 1
             if path.stat().st_size == end - begin:
                 return path
         raise RuntimeError(f'Incomplete range at offset {begin}. Run again to resume.')

@@ -92,6 +92,17 @@ class Packaging(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unexpired'):
                 receive.artifact_for(123, 'kernel', 'pinned')
 
+    def test_progress_is_preserved_across_repeated_timeouts(self):
+        data = b'12345678'
+        path = self.root/'incoming'
+        def interrupted(args, stdout, **kwargs):
+            start = int(args[3].split('=')[1].split('-')[0])
+            stdout.write(data[start:start+1])
+            raise receive.subprocess.TimeoutExpired('gh', 150)
+        with patch.object(receive.subprocess, 'run', side_effect=interrupted):
+            receive.download(dict(id=7, size_in_bytes=8), self.root, path, 1, block=8)
+        self.assertEqual(path.read_bytes(), data)
+
     def test_resume_and_reassemble(self):
         data = bytes(range(30))
         chunks = self.root/'chunks-42'
