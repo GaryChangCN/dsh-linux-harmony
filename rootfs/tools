@@ -1,0 +1,29 @@
+#!/bin/sh
+# Exercise the actual Alpine binaries without contacting external services.
+set -eu
+for cmd in bash cat ls cp mv rm chmod env mkdir head tail sort uniq wc cut tr git curl wget ssh scp ssh-keygen \
+    jq rg grep sed awk find xargs diff patch tar unzip zip gzip xz zstd file less nano make openssl python3 pip3 node npm; do
+    path=$(command -v "$cmd")
+    case "$path" in
+        /*) readlink -f "$path" ;;
+        *) echo "Missing external command: $cmd" >&2; exit 1 ;;
+    esac
+done
+for helper in git-remote-https git-remote-http git-upload-pack git-receive-pack; do
+    test -x "$(git --exec-path)/$helper"
+    readlink -f "$(git --exec-path)/$helper"
+done
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+git init -q repo
+echo test >repo/test
+git -C repo add test
+git -C repo -c user.name=CI -c user.email=fixture@example.invalid commit -qm fixture
+git clone -q "file://$work/repo" clone
+echo change >>clone/test
+git -C clone diff | grep -q '^+change'
+curl --version >/dev/null
+wget --version | grep -q 'GNU Wget'
+ssh -V
+jq -en '1 + 1 == 2' >/dev/null

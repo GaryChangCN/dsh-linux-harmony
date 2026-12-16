@@ -1,4 +1,5 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
+export NARB_DISABLE_NATIVE_CACHE=1
 export NODE_COMPILE_CACHE=/opt/dsh/v8-cache
 exec /usr/bin/node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"
