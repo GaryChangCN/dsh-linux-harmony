@@ -23,7 +23,7 @@ def validate(image, pack):
     return release['system_sha256']
 
 
-def link(sdk, alpine, output, wide=False):
+def link(sdk, alpine, output, wide=True):
     pack = alpine/'pack'
     image = alpine/'alpine.erofs'
     sha = validate(image, pack)
@@ -73,6 +73,6 @@ if __name__ == '__main__':
     parser.add_argument('sdk', type=Path)
     parser.add_argument('alpine', type=Path)
     parser.add_argument('--out', type=Path, default=ROOT/'.work/linked')
-    parser.add_argument('--wide-cache', action='store_true', help='Use the 16384-slot AOT comparison build')
+    parser.add_argument('--stock-cache', action='store_true', help='Use the upstream 512-slot cache for comparison')
     args = parser.parse_args()
-    link(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), args.wide_cache)
+    link(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), not args.stock_cache)

@@ -122,7 +122,7 @@ def boot(runner, library, disk, sample, timings):
                 record[tool+'_probe'] = int(match[1]) if match else -1
                 print(tool, 'verified' if record[tool+'_probe'] > 0 else 'no AOT evidence', flush=True)
             # Record whether the actual guest Node can locate the prefilled directory.
-            probe = command("""NODE_COMPILE_CACHE=/opt/dsh/v8-cache node --max-opt=1 --max-semi-space-size=16 -e 'const p=require("module").getCompileCacheDir(); console.log("V8_"+"FILES="+(p?require("fs").readdirSync(p).length:0))'""")
+            probe = command("""NODE_COMPILE_CACHE=/opt/dsh/v8-cache node -e 'const p=require("module").getCompileCacheDir(); console.log("V8_"+"FILES="+(p?require("fs").readdirSync(p).length:0))'""")
             match = re.search(rb'V8_FILES=(\d+)', probe)
             record['cache_files'] = int(match[1]) if match else -1
             if sample == 'first':

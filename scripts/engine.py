@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Build a second mixed engine with a larger per-vCPU page identification cache."""
+"""Build the DSH mixed engine with a larger per-vCPU page identification cache."""
 import os
 from pathlib import Path
 import shutil

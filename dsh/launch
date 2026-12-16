@@ -2,10 +2,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
 export NARB_DISABLE_NATIVE_CACHE=1
 export NODE_COMPILE_CACHE=/opt/dsh/v8-cache
-cli=/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
-# Limit optimizing compiler work on the long import path. Keep WebAssembly
-# available and leave unrelated Node invocations and terminal tools unchanged.
-if [ "${1:-}" = web ]; then
-    exec /usr/bin/node --max-opt=1 --max-semi-space-size=16 "$cli" "$@"
-fi
-exec /usr/bin/node "$cli" "$@"
+exec /usr/bin/node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"
