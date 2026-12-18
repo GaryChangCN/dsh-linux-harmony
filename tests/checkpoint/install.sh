@@ -6,11 +6,20 @@ set -euo pipefail
 root=$1
 testroot=$root/opt/checkpoint
 mkdir -p "$testroot"
-docker run --rm -v "$testroot:/target" debian:trixie-slim sh -ec '
+docker run --rm -v "$testroot:/target" -v "$PWD/tests/checkpoint:/fixture:ro" debian:trixie-slim sh -ec '
+  sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources
   apt-get update -qq
-  apt-get install -yqq --no-install-recommends criu patchelf
+  apt-get install -yqq --no-install-recommends criu patchelf build-essential pkg-config patch
+  apt-get build-dep -yqq --no-install-recommends criu
+  cd /tmp
+  apt-get source --download-only criu
+  echo "f80a66cb3726bb2116266d4759ce3bcbfab7abdb6b6d430bf20dd41911717afe  criu_4.1.1.orig.tar.xz" | sha256sum -c -
+  mkdir src && cd src
+  tar -xf ../criu_4.1.1.orig.tar.xz --strip-components=1
+  patch --fuzz=0 -p1 </fixture/uml-sigpage.patch
+  make -j2 criu
+  exe=$PWD/criu/criu
   cd /target
-  exe=$(command -v criu)
   cp "$exe" criu
   ldd "$exe" | awk "{for(i=1;i<=NF;i++) if (\$i ~ /^\\//) print \$i}" | xargs -n1 cp -L -t .
   patchelf --set-interpreter /opt/checkpoint/ld-linux-aarch64.so.1 --force-rpath --set-rpath /opt/checkpoint criu

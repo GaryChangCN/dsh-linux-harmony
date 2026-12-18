@@ -1,0 +1,19 @@
+--- a/criu/proc_parse.c
++++ b/criu/proc_parse.c
+@@ -577 +577,4 @@
+-	if (!strcmp(file_path, "[vsyscall]") || !strcmp(file_path, "[vectors]")) {
++	/* ARM64 UML supplies its own fixed signal page on every exec. */
++	if (!strcmp(file_path, "[vsyscall]") || !strcmp(file_path, "[vectors]") ||
++	    (!strcmp(file_path, "[sigpage]") && vma_area->e->end == (1UL << 47) &&
++	     vma_area->e->start == (1UL << 47) - 4096)) {
+--- a/criu/pie/restorer.c
++++ b/criu/pie/restorer.c
+@@ -1359,0 +1360,8 @@
++	/* Keep the kernel's [sigpage]. This tool is exclusive to the
++	 * 47-bit, 4 KiB ARM64 UML test image checked at boot. */
++	if (task_size >= (1UL << 47))
++		task_size = (1UL << 47) - 4096;
++	if ((unsigned long)(p2 + s2) > task_size)
++		return -1;
++	if ((unsigned long)(p2 + s2) == task_size)
++		return 0;

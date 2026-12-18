@@ -141,6 +141,11 @@ def run():
     route.mkdir(mode=0o700)
     os.chown(route, user.pw_uid, user.pw_gid)
     record('begin')
+    maps = Path('/proc/self/maps').read_text().splitlines()
+    if os.sysconf('SC_PAGE_SIZE') != 4096 or not any(
+            line.startswith('7ffffffff000-800000000000 r-xp ') and line.endswith('[sigpage]') for line in maps):
+        record('unsupported layout')
+        return
     if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
         record('loader failed')
         return
