@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""One-shot checkpoint test on a dedicated, empty guest disk. No user input."""
+import http.client
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess as sp
+import time
+
+base = Path('/var/lib/dsh-checkpoint')
+result = Path('/run/checkpoint-status')
+gate = Path('/run/checkpoint-release')
+tool = '/opt/checkpoint/criu'
+user = pwd.getpwnam('nobody')
+started = time.monotonic()
+
+
+def record(*fields):
+    with result.open('a') as out:
+        print(round(1000 * (time.monotonic() - started)), *fields, file=out)
+
+
+def invoke(directory, action, *args):
+    log = directory / (action + '.log')
+    cmd = [tool, action, '--no-default-config', '-v4', '-D', directory, '-o', log, *args]
+    with (directory / 'stderr').open('wb') as err:
+        status = sp.run(cmd, stdout=err, stderr=err, timeout=120).returncode
+    record(action, status)
+    if status:
+        # Only source file/line identifiers leave the root-only directory.
+        text = log.read_text(errors='ignore') if log.exists() else ''
+        for point in dict.fromkeys(re.findall(r'Error \(([\w/.-]+\.c:\d+)\)', text)):
+            record('location', point)
+        for needle in ['Permission denied', 'Operation not permitted', 'not supported',
+                       'Function not implemented', 'Invalid argument', 'No such file',
+                       'vdso', 'PTRACE', 'ghost file', 'mountpoint', 'netlink', 'pidfd']:
+            if any(needle in s and 'Error' in s for s in text.splitlines()):
+                record('reason', needle)
+        return False
+    return True
+
+
+def wait_for(path, proc=None, timeout=30):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if path.is_file():
+            return True
+        if proc and proc.poll() is not None:
+            record('exit', proc.returncode)
+            return False
+        time.sleep(.1)
+    record('timeout')
+    return False
+
+
+def probe(name, command):
+    record(name)
+    image = base / name
+    home = Path('/var/lib') / ('fixture-' + name)
+    options = ['--shell-job', '--file-locks']
+    if not image.exists():
+        image.mkdir(mode=0o700)
+        home.mkdir(mode=0o700)
+        os.chown(home, user.pw_uid, user.pw_gid)
+        env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
+                   SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
+                   NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
+        with sp.Popen(command, env=env, start_new_session=True, cwd=home, user=user.pw_uid,
+                      group=user.pw_gid, extra_groups=[], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                      stderr=sp.DEVNULL) as child:
+            try:
+                if not wait_for(home / 'before', child, 180):
+                    return False
+                with open(os.open(home / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+                    proof = src.read(65)
+                assert re.fullmatch(rb'[0-9a-f]{64}', proof)
+                (image / 'proof').write_bytes(proof)
+                record('prepared')
+                if not invoke(image, 'dump', '-t', str(child.pid), *options):
+                    return False
+                child.wait(timeout=10)
+                (image / 'saved').touch()
+                os.sync()
+                record('saved')
+                return True
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    if not (image / 'saved').is_file():
+        record('no image')
+        return False
+    (image / 'saved').rename(image / 'consumed')
+    os.sync()
+    if not invoke(image, 'restore', '-d', *options):
+        return False
+    gate.touch()
+    if not wait_for(home / 'after'):
+        return False
+    # A restarted program would generate a different random value. The first
+    # digest is also retained independently on the root-only side below.
+    with open(os.open(home / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+        ok = src.read(65) == (image / 'proof').read_bytes()
+    record('proof', int(ok))
+    gate.unlink(missing_ok=True)
+    if ok and name == 'web':
+        for _ in range(100):
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', 8181, timeout=3)
+                client.request('GET', '/')
+                response = client.getresponse()
+                record('http', response.status)
+                client.close()
+                return response.status == 401
+            except OSError:
+                time.sleep(.1)
+        return False
+    return ok
+
+
+def run():
+    os.umask(0o077)
+    result.touch(mode=0o644)
+    result.chmod(0o644)
+    if not base.exists():
+        base.mkdir(mode=0o700)
+    if base.is_symlink() or base.stat().st_uid or base.stat().st_mode & 0o077:
+        return
+    os.chdir(base)
+    record('begin')
+    if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
+        record('loader failed')
+        return
+    record('loader ok')
+    # Keep restored PIDs separate from early init and the console.
+    if not (base / 'small').exists():
+        try:
+            Path('/proc/sys/kernel/ns_last_pid').write_text('3000')
+        except OSError as err:
+            record('pid allocation', err.errno)
+    fixture = """import os,time,hashlib
+key=os.urandom(32)
+def prove(file):
+    with open(file,'w') as out: out.write(hashlib.sha256(key).hexdigest())
+prove('before')
+while not os.path.exists('/run/checkpoint-release'): time.sleep(.1)
+prove('after')
+"""
+    if probe('small', ['/usr/bin/python3', '-I', '-S', '-c', fixture]):
+        probe('web', ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
+                      '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
+                      'web', '--no-open', '--host', '127.0.0.1', '--port', '8181',
+                      '--public-url', 'http://127.0.0.1:8181', '--trusted-host', '127.0.0.1:8181'])
+    os.sync()
+    record('done')
+
+
+if __name__ == '__main__':
+    try:
+        run()
+    except Exception as error:
+        record('failure', type(error).__name__, getattr(error, 'errno', 0))

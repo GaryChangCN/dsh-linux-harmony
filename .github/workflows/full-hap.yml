@@ -9,7 +9,7 @@ on:
         default: all
         options: [all, alpine, kernel, web]
       checkpoint:
-        description: Enable guest process checkpoint experiments in a test kernel
+        description: Build a disposable guest checkpoint test kernel or Alpine fixture
         type: boolean
         default: false
       compare_cache:
@@ -92,6 +92,15 @@ jobs:
         if: inputs.component == 'alpine' || inputs.component == 'web'
         run: |
           bash rootfs/build.sh "$RUNNER_TEMP/image"
+      - name: Prepare an isolated checkpoint test image
+        if: inputs.checkpoint && inputs.component == 'alpine'
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          root="$RUNNER_TEMP/image/root"
+          sudo bash tests/checkpoint/install.sh "$root"
+          sudo mkfs.erofs --quiet -zlz4 "$RUNNER_TEMP/image/test.erofs" "$root"
+          sudo fsck.erofs "$RUNNER_TEMP/image/test.erofs"
+          sudo mv "$RUNNER_TEMP/image/test.erofs" "$RUNNER_TEMP/image/alpine.erofs"
       - name: Compare Node startup with the read-only V8 cache in native Alpine
         if: inputs.component == 'web'
         timeout-minutes: 6
@@ -112,6 +121,9 @@ jobs:
           git apply ../../patches/parallel-aot.patch
           git -C upstream apply "$PWD/third_party/kernarium/patches/aot-elf-view.patch"
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
+      - name: Identify the disposable disk
+        if: inputs.checkpoint && inputs.component == 'alpine'
+        run: sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test"
       - name: Seal image and signed-page inputs
         if: inputs.component == 'alpine' || inputs.component == 'all'
         run: bash scripts/seal.sh alpine -C "$RUNNER_TEMP/image" alpine.erofs pack
