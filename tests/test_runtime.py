@@ -46,6 +46,21 @@ class Runtime(unittest.TestCase):
                 data.extend(base64.b64decode(self.cmd('read_file', offset=len(data))['data']))
             self.assertEqual(data, payload)
 
+    def test_preview_releases_transfer_for_export(self):
+        name = 'preview.txt'
+        payload = b'x' * (service.CHUNK - 1) + '示例'.encode()
+        (self.dsh.root / name).write_bytes(payload)
+        self.assertEqual(self.cmd('export', name=name)['size'], len(payload))
+        first = self.cmd('read_file', offset=0)
+        self.assertEqual(first['offset'], service.CHUNK)
+        self.assertEqual(base64.b64decode(first['data']), payload[:service.CHUNK])
+        self.cmd('cancel')
+        self.assertIsNone(self.dsh.transfer)
+        self.assertEqual(self.cmd('export', name=name)['size'], len(payload))
+        self.assertEqual(self.cmd('read_file', offset=0)['data'], first['data'])
+        self.assertEqual(self.cmd('read_file', offset=service.CHUNK)['offset'], len(payload))
+        self.assertEqual((self.dsh.root / name).read_bytes(), payload)
+
     def test_partial_and_unsafe_files(self):
         self.cmd('import', name='x', size=10)
         self.assertIn('message', self.cmd('write_file', offset=1, data='YQ=='))

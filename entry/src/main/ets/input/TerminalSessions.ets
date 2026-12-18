@@ -62,6 +62,7 @@ export class TerminalSessions {
   activeId: string = '';
   ready: boolean = false;
   private wire: string = '';
+  onScreenChange?: () => void;
   onService: (event: BrokerEvent) => void = () => {};
   private pendingSeq: number = 0;
   private complete: (event: BrokerEvent) => void = () => {};
@@ -121,6 +122,10 @@ export class TerminalSessions {
     return this.sessions.find((session: TerminalSession) => session.id === this.activeId);
   }
 
+  isOpening(): boolean {
+    return this.opening > 0;
+  }
+
   ensureShell(): void {
     if (!this.sessions.length && !this.opening) this.create();
   }
@@ -130,6 +135,7 @@ export class TerminalSessions {
     this.opening++;
     const id = String(this.nextId++);
     this.enqueue({ op: 'open', id: id });
+    this.onScreenChange?.();
   }
 
   select(id: string): void {
@@ -155,7 +161,10 @@ export class TerminalSessions {
     const session = this.sessions.find((item: TerminalSession) => item.id === id);
     if (session && !session.exited) this.enqueue({ op: 'close', id: id });
     this.sessions = this.sessions.filter((item: TerminalSession) => item.id !== id);
-    if (this.activeId === id) this.activeId = this.sessions[0]?.id ?? '';
+    if (this.activeId === id) {
+      this.activeId = this.sessions[0]?.id ?? '';
+      if (this.sessions.length) this.sessions[0].unread = false;
+    }
     this.changed();
   }
 
@@ -230,6 +239,7 @@ export class TerminalSessions {
       this.closeStatus(event.id, event.busy === true);
     } else if (event.kind === 'error') {
       this.opening = Math.max(0, this.opening - 1);
+      this.onScreenChange?.();
       this.error(event.message || '终端操作失败');
     }
   }

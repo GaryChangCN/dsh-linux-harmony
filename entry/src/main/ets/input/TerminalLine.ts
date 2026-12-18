@@ -25,3 +25,23 @@ export function splitTerminalLine(runs: TerminalRun[]): TerminalLine {
 function part(run: TerminalRun, text: string): TerminalRun {
   return { text, foreground: run.foreground, background: run.background, bold: run.bold };
 }
+
+// ANSI palettes often assume a dark terminal. Keep explicit foreground/background
+// pairs intact and adjust only low-contrast ink on the theme's default canvas.
+export function terminalInk(rgb: number, background: number, dark: boolean): number {
+  if (background >= 0) return rgb;
+  const r = rgb >>> 16;
+  const g = (rgb >>> 8) & 255;
+  const b = rgb & 255;
+  const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+  if (dark && brightness < 116) {
+    const lift = (126 - brightness) / (255 - brightness);
+    return (Math.round(r + (255 - r) * lift) << 16) |
+      (Math.round(g + (255 - g) * lift) << 8) | Math.round(b + (255 - b) * lift);
+  }
+  if (!dark && brightness > 106) {
+    const scale = 106 / brightness;
+    return (Math.round(r * scale) << 16) | (Math.round(g * scale) << 8) | Math.round(b * scale);
+  }
+  return rgb;
+}

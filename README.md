@@ -7,10 +7,10 @@
 ## 使用
 
 - **对话** 打开本地 DSH。DeepSeek 登录在系统浏览器完成，授权回调由同一设备的 DSH 服务接收。授权期间保持应用运行。
-- **文件** 在手机与默认工作区之间导入、导出顶层普通文件。单文件最多 32 MiB，列表最多 200 项。
-- **终端** 提供最多 8 个独立 PTY。默认目录为 `~/Documents/deepseek-harness/default-workspace`。
-- **运行** 查看系统信息、分段启动耗时并管理服务。重启 DSH 会中断模型任务，独立终端可以继续运行。
-- **休眠 Linux** 在运行页确认后，应用暂停 Linux 和所有来宾任务并返回桌面。重新打开时会唤醒原来的会话。休眠期间网络请求可能超时，建议等待登录和模型任务结束。系统回收进程、手动结束应用或重启手机后需要冷启动。
+- **文件** 可搜索、排序并切换列表或网格。点文件查看路径、大小和文本预览，点下载图标导出。仅显示默认工作区的顶层非隐藏普通文件，最多 200 项，单文件传输上限 32 MiB。
+- **终端** 轻点终端输入命令，底栏提供补全、方向键和 Ctrl 组合键。点左上角管理最多 8 个独立 PTY，支持重命名、切换和关闭。默认目录为 `~/Documents/deepseek-harness/default-workspace`。
+- **设置** 点右上角齿轮调整外观、配置资源、查看分段启动耗时或管理服务。重启 DSH 会中断模型任务，独立终端可以继续运行。
+- **休眠 Linux** 在「设置 → 后台与休眠」确认后，应用暂停 Linux 和所有来宾任务并返回桌面。重新打开时会唤醒原来的会话。休眠期间网络请求可能超时，建议等待登录和模型任务结束。系统回收进程、手动结束应用或重启手机后需要冷启动。
 
 ## 开发
 
@@ -20,6 +20,7 @@ cd dsh-linux-harmony
 python3 -m unittest discover -s tests -v
 node --experimental-strip-types tests/browser-links.mjs
 node --experimental-strip-types tests/linux-sleep.mjs
+node --experimental-strip-types tests/host-ui.mjs
 python3 scripts/build.py --check
 ```
 

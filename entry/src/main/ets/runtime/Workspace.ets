@@ -3,6 +3,7 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { TerminalSessions } from '../input/TerminalSessions';
+import { describePreview, FilePreview } from './FileView';
 
 const BLOCK = 12288;
 
@@ -16,6 +17,21 @@ export class Workspace {
     this.channel = channel;
     this.cache = context.cacheDir + '/dsh-export.tmp';
     this.selector = new picker.DocumentViewPicker(context);
+  }
+
+  // Read one broker chunk only. Never create a file or pass its contents to ArkWeb.
+  async preview(name: string): Promise<FilePreview> {
+    const result = await this.channel.exchange({ id: 'dsh', op: 'export', name: name });
+    try {
+      const part = await this.channel.exchange({ id: 'dsh', op: 'read_file', offset: 0 });
+      const bytes = part.data ? this.codec.decodeSync(part.data) : new Uint8Array(0);
+      const size = result.size ?? -1;
+      if (bytes.length !== part.offset || bytes.length > BLOCK) throw new Error('文件长度不符');
+      const text = util.TextDecoder.create('UTF-8').decodeToString(bytes, { stream: bytes.length < size });
+      return describePreview(size, bytes.length, text);
+    } finally {
+      this.channel.service('cancel');
+    }
   }
 
   async upload(progress: (value: number) => void): Promise<string> {
