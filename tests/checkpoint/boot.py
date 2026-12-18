@@ -73,18 +73,25 @@ def wait_for_web():
     # Leave time for sync and the broker's 160 s handoff deadline.
     until = min(time.monotonic() + 90, started + 145)
     last_errno = 0
+    pending_route = False
     while (remaining := until - time.monotonic()) > 0:
         client = http.client.HTTPConnection('10.0.2.15', 8080, timeout=min(3, remaining))
         try:
             client.request('GET', '/', headers={'Host': '127.0.0.1:8080'})
             status = client.getresponse().status
-            record('http', status)
-            return status == 401
+            # DSH binds before registering the fallback for /. During this
+            # interval even the correct Host can receive a temporary 404.
+            if status != 404:
+                record('http', status)
+                return status == 401
+            pending_route = True
         except OSError as error:
             last_errno = error.errno or 0
         finally:
             client.close()
         time.sleep(.1)
+    if pending_route:
+        record('http', 404)
     record('failure', 'HttpTimeout', last_errno)
     for stage in ('returned', 'listening', 'announced', 'connected'):
         if os.path.lexists(route / stage):

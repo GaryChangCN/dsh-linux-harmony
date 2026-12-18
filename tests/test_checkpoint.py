@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 class Checkpoint(unittest.TestCase):
@@ -73,6 +73,26 @@ class Checkpoint(unittest.TestCase):
                 self.assertEqual(self.boot.wait_for_web(), status == 401)
                 self.assertEqual(client.close.call_count, 111)
                 self.assertIn(f'http {status}', self.boot.result.read_text())
+
+    def test_route_registration_can_follow_listen(self):
+        for final in (401, 200):
+            with self.subTest(final=final), patch.object(self.boot, 'time') as clock, \
+                    patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                clock.monotonic.return_value = self.boot.started + 1
+                client = connect.return_value
+                client.getresponse.side_effect = [Mock(status=code) for code in (404, final)]
+                self.assertEqual(self.boot.wait_for_web(), final == 401)
+                self.assertEqual(client.close.call_count, 2)
+                self.assertTrue(self.boot.result.read_text().endswith(f'http {final}\n'))
+
+    def test_missing_route_expires_without_handoff(self):
+        with patch.object(self.boot, 'time') as clock, \
+                patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+            clock.monotonic.side_effect = (self.boot.started + t for t in (0, 1, 90, 90, 90))
+            connect.return_value.getresponse.return_value.status = 404
+            self.assertFalse(self.boot.wait_for_web())
+            self.assertIn('http 404', self.boot.result.read_text())
+            self.assertNotIn('http 401', self.boot.result.read_text())
 
     def test_http_timeout_stays_inside_relay_deadline(self):
         (self.boot.route/'returned').mkdir(parents=True)
