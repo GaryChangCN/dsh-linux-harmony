@@ -74,7 +74,7 @@ jobs:
       - name: Verify guest process checkpoint settings
         if: inputs.checkpoint && inputs.component == 'kernel'
         run: |
-          for option in CHECKPOINT_RESTORE PROC_PAGE_MONITOR UNIX_DIAG INET_DIAG; do
+          for option in CHECKPOINT_RESTORE PROC_PAGE_MONITOR UNIX_DIAG INET_DIAG MEMBARRIER; do
             grep -Fx "CONFIG_$option=y" "$RUNNER_TEMP/uml/full-kbuild/.config"
           done
       - name: Seal kernel objects and target sources

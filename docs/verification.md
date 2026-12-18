@@ -51,6 +51,6 @@
 
 ## 来宾进程检查点实验
 
-仅在实验分支手动运行两次 `full-hap.yml`，分别选择 `component=kernel` 和 `component=alpine`，两次都传 `checkpoint=true`。测试镜像会在自己的 `harmosail-vm-dsh-checkpoint-test.erofs` 和配套可写盘上启动。保留 pack 内的测试标记，使用同分支的链接器和宿主。仅供本地调试，禁止分发或用作日常镜像。
+仅在实验分支手动运行两次 `full-hap.yml`，分别选择 `component=kernel` 和 `component=alpine`，两次都传 `checkpoint=true`。测试镜像会在自己的 `harmosail-vm-dsh-checkpoint-v2.erofs` 和配套可写盘上启动。保留 pack 内的测试标记，使用同分支的链接器和宿主。仅供本地调试，禁止分发或用作日常镜像。
 
 测试镜像禁用常规 Web 自动启动。首次启动后在终端读 `/run/checkpoint-status`，等到 `done` 后彻底终止宿主并确认进程消失，再次打开后读同一文件。实验进程以独立非特权用户运行，不接收控制台指令。先尝试保存带随机值的简单进程，再在 DSH 首次监听前暂停并保存。第二次启动只消费一次快照，要求原内存中的随机值校验通过且本地未授权请求返回 401。只有校验成功才算跨进程恢复。测试结束后覆盖安装正常调试版。
