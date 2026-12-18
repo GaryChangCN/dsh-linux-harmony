@@ -30,7 +30,7 @@ docker run --rm -v "$testroot:/target" -v "$PWD/tests/checkpoint:/fixture:ro" de
   mkdir notices
   for f in /usr/share/doc/*/copyright; do cp -L "$f" "notices/$(basename "$(dirname "$f")")"; done
 '
-install -m644 tests/checkpoint/{boot.py,barrier.cjs} "$testroot"
+install -m644 tests/checkpoint/{boot.py,barrier.cjs,roundtrip.py} "$testroot"
 install -m755 tests/checkpoint/bridge.py "$testroot"
 # Expose only the successfully restored test process to the regular broker.
 sed -i 's!^    export HS_DSH_LAUNCHER=.*!    export HS_DSH_LAUNCHER=/opt/checkpoint/bridge.py!' "$root/usr/local/bin/dsh-console"

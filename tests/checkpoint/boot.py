@@ -87,15 +87,19 @@ def probe(name, command):
                 if not invoke(image, 'dump', '-t', str(child.pid), *options):
                     return False
                 child.wait(timeout=10)
-                (image / 'saved').touch()
+                os.sync()
+                (image / 'saved').touch(exist_ok=False)
                 os.sync()
                 record('saved')
                 return True
             finally:
                 if child.poll() is None:
                     child.kill()
-    if not (image / 'saved').is_file():
+    if not (image / 'saved').is_file() or (image / 'consumed').exists():
         record('no image')
+        return False
+    if os.path.lexists(home / 'after') or gate.exists():
+        record('stale proof')
         return False
     (image / 'saved').rename(image / 'consumed')
     os.sync()

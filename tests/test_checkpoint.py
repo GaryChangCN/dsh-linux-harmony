@@ -27,12 +27,14 @@ class Checkpoint(unittest.TestCase):
         self.saved.touch()
         (self.image/'proof').write_bytes(b'a'*64)
 
-    def restore(self, tool_ok, expected):
+    def restore(self, tool_ok, expected, proof=None):
         def invoke(directory, action, *args):
             self.assertEqual(action, 'restore')
             self.assertEqual(directory, self.image)
             self.assertFalse(self.saved.exists())
             self.assertTrue((self.image/'consumed').exists())
+            if proof is not None:
+                (self.home/'after').write_bytes(proof)
             return tool_ok
         with patch.object(self.boot, 'invoke', side_effect=invoke) as tool, patch.object(self.boot.os, 'sync'):
             self.assertEqual(self.boot.probe('small', []), expected)
@@ -41,12 +43,16 @@ class Checkpoint(unittest.TestCase):
         self.assertFalse(self.boot.gate.exists())
 
     def test_consume_once(self):
-        (self.home/'after').write_bytes(b'a'*64)
-        self.restore(True, True)
+        self.restore(True, True, b'a'*64)
 
     def test_wrong_proof(self):
-        (self.home/'after').write_bytes(b'b'*64)
-        self.restore(True, False)
+        self.restore(True, False, b'b'*64)
+
+    def test_reject_stale_proof(self):
+        (self.home/'after').write_bytes(b'a'*64)
+        with patch.object(self.boot, 'invoke') as tool:
+            self.assertFalse(self.boot.probe('small', []))
+            tool.assert_not_called()
 
     def test_failed_restore(self):
         self.restore(False, False)
@@ -67,3 +73,39 @@ class Checkpoint(unittest.TestCase):
         self.assertNotIn('private fixture', text)
         self.assertIn('test.c:42', text)
         self.assertIn('Permission denied', text)
+
+
+class Roundtrip(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('roundtrip', Path(__file__).parent/'checkpoint/roundtrip.py')
+        self.lab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.lab)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root/'boot').write_bytes(b'first')
+        self.complete = self.root/'complete'
+        self.complete.touch()
+
+    def test_requires_new_kernel_and_single_use(self):
+        with patch.object(self.lab.os, 'sync') as sync:
+            with self.assertRaises(RuntimeError):
+                self.lab.claim(self.root, b'first')
+            self.assertTrue(self.complete.exists())
+            self.lab.claim(self.root, b'second')
+            self.assertFalse(self.complete.exists())
+            with self.assertRaises(RuntimeError):
+                self.lab.claim(self.root, b'third')
+            sync.assert_called_once()
+
+    def test_reject_previous_proof(self):
+        (self.root/'after').write_bytes(b'old')
+        with self.assertRaises(RuntimeError):
+            self.lab.claim(self.root, b'second')
+        self.assertTrue(self.complete.exists())
+
+    def test_incomplete_image(self):
+        self.complete.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.lab.claim(self.root, b'second')
+        self.assertFalse((self.root/'used').exists())
