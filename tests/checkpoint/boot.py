@@ -23,8 +23,13 @@ def record(*fields):
 def invoke(directory, action, *args):
     log = directory / (action + '.log')
     cmd = [tool, action, '--no-default-config', '-v4', '-D', directory, '-o', log, *args]
+    # CRIU 4.1.1's empty-range feature probe succeeds on UML, but scanning
+    # the real mapping fails. Select its ordinary pagemap reader for dump.
+    env = dict(os.environ)
+    if action == 'dump':
+        env['CRIU_FAULT'] = '135'  # FI_DONT_USE_PAGEMAP_SCAN on the pinned version
     with (directory / 'stderr').open('wb') as err:
-        status = sp.run(cmd, stdout=err, stderr=err, timeout=120).returncode
+        status = sp.run(cmd, stdout=err, stderr=err, env=env, timeout=120).returncode
     record(action, status)
     if status:
         # Only source file/line identifiers leave the root-only directory.
@@ -33,7 +38,9 @@ def invoke(directory, action, *args):
             record('location', point)
         for needle in ['Permission denied', 'Operation not permitted', 'not supported',
                        'Function not implemented', 'Invalid argument', 'No such file',
-                       'vdso', 'PTRACE', 'ghost file', 'mountpoint', 'netlink', 'pidfd']:
+                       'vdso', 'PTRACE', 'ghost file', 'mountpoint', 'netlink', 'pidfd',
+                       'Bad address', 'No such device', 'Input/output error', 'Out of memory',
+                       'No space left', 'No child processes', 'File exists', 'Bad file descriptor']:
             if any(needle in s and 'Error' in s for s in text.splitlines()):
                 record('reason', needle)
         return False

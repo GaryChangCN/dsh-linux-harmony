@@ -16,6 +16,7 @@ docker run --rm -v "$testroot:/target" debian:trixie-slim sh -ec '
   patchelf --set-interpreter /opt/checkpoint/ld-linux-aarch64.so.1 --force-rpath --set-rpath /opt/checkpoint criu
   test -x ld-linux-aarch64.so.1
   ln -s /target /opt/checkpoint
+  dpkg-query -W -f="\${Version}\\n" criu | grep -E "^4\.1\.1-"
   ./criu --version
   mkdir notices
   for f in /usr/share/doc/*/copyright; do cp -L "$f" "notices/$(basename "$(dirname "$f")")"; done

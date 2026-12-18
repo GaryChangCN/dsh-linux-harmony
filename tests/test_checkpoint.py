@@ -62,6 +62,7 @@ class Checkpoint(unittest.TestCase):
             command.return_value.returncode = 1
             (self.image/'dump.log').write_text('Error (test.c:42): Permission denied: private fixture')
             self.assertFalse(self.boot.invoke(self.image, 'dump'))
+            self.assertEqual(command.call_args.kwargs['env']['CRIU_FAULT'], '135')
         text = self.boot.result.read_text()
         self.assertNotIn('private fixture', text)
         self.assertIn('test.c:42', text)
