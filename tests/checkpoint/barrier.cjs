@@ -10,8 +10,13 @@ net.Server.prototype.listen = function (...args) {
     const key = crypto.randomBytes(32)
     const prove = file => fs.writeFileSync(file, crypto.createHash('sha256').update(key).digest('hex'))
     prove('before')
-    const wait = new Int32Array(new SharedArrayBuffer(4))
-    while (!fs.existsSync('/run/checkpoint-release')) Atomics.wait(wait, 0, 0, 100)
+    // The guest's monotonic clock starts over on boot. Avoid carrying
+    // an absolute futex deadline across the checkpoint. The supervisor
+    // freezes this disposable fixture as soon as it observes "before".
+    let polls = 0
+    while (!fs.existsSync('/run/checkpoint-release')) {
+      if (++polls > 2000000) process.exit(1)
+    }
     prove('after')
     // Only create the handoff channel in the new host. No token in files,
     // command-line arguments or diagnostic messages.

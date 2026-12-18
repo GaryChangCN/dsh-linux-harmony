@@ -2,6 +2,8 @@
 """Test the experiment's handoff rules without privileged tools or real images."""
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess as sp
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -128,3 +130,13 @@ class Roundtrip(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.lab.claim(self.root, b'second')
         self.assertFalse((self.root/'used').exists())
+
+
+@unittest.skipUnless(shutil.which('cc'), 'requires a native C compiler')
+class InterruptedWaits(unittest.TestCase):
+    def test_signal_wait_control(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(__file__).parent/'checkpoint/wait.c'
+            binary = Path(temp)/'wait-test'
+            sp.run(['cc', '-Wall', '-Werror', '-pthread', '-O2', source, '-o', binary], check=True)
+            sp.run([binary], check=True, timeout=10)

@@ -120,7 +120,7 @@ def probe(name, command):
         return False
     gate.touch()
     try:
-        if not wait_for(home / 'after'):
+        if not wait_for(home / 'after', timeout=90):
             return False
     finally:
         gate.unlink(missing_ok=True)
