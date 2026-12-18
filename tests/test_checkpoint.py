@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Test the experiment's handoff rules without privileged tools or real images."""
+import http.client
 import importlib.util
+import os
 from pathlib import Path
+import select
 import shutil
 import subprocess as sp
+import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 from unittest.mock import patch
 
 
@@ -20,6 +26,7 @@ class Checkpoint(unittest.TestCase):
         self.boot.base = root/'images'
         self.boot.result = root/'report'
         self.boot.gate = root/'release'
+        self.boot.route = root/'route'
         self.image = self.boot.base/'small'
         self.image.mkdir(parents=True)
         self.home = root/'fixture-small'
@@ -47,6 +54,40 @@ class Checkpoint(unittest.TestCase):
         for index in range(len(records)):
             self.assertFalse(bridge.verified(records[:index] + records[index+1:]))
         self.assertFalse(bridge.verified(['web', 'restore 0', 'proof 1', 'http 200', 'done']))
+
+        with patch.object(bridge, 'state', side_effect=[records[:3]] * 110 + [records]), \
+                patch.object(bridge, 'time') as clock:
+            clock.monotonic.return_value = 4
+            self.assertTrue(bridge.wait_verified(160))
+            clock.monotonic.return_value = 160
+            self.assertFalse(bridge.wait_verified(160))
+
+    def test_delayed_http_still_requires_401(self):
+        for status in (401, 200):
+            with self.subTest(status=status), patch.object(self.boot, 'time') as clock, \
+                    patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                clock.monotonic.side_effect = (self.boot.started + i / 10 for i in range(120))
+                client = connect.return_value
+                client.request.side_effect = [ConnectionRefusedError()] * 110 + [None]
+                client.getresponse.return_value.status = status
+                self.assertEqual(self.boot.wait_for_web(), status == 401)
+                self.assertEqual(client.close.call_count, 111)
+                self.assertIn(f'http {status}', self.boot.result.read_text())
+
+    def test_http_timeout_stays_inside_relay_deadline(self):
+        (self.boot.route/'returned').mkdir(parents=True)
+        (self.boot.route/'private').mkdir()
+        with patch.object(self.boot, 'time') as clock, \
+                patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+            clock.monotonic.return_value = self.boot.started + 144
+            def advance(_):
+                clock.monotonic.return_value = self.boot.started + 145
+            clock.sleep.side_effect = advance
+            connect.return_value.request.side_effect = ConnectionRefusedError(111, 'private')
+            self.assertFalse(self.boot.wait_for_web())
+            self.assertEqual(connect.call_args.kwargs['timeout'], 1)
+            self.assertEqual(self.boot.result.read_text(),
+                             '145000 failure HttpTimeout 111\n145000 location returned\n')
 
     def restore(self, tool_ok, expected, proof=None):
         def invoke(directory, action, *args):
@@ -96,6 +137,74 @@ class Checkpoint(unittest.TestCase):
         self.assertIn('Permission denied', text)
 
 
+@unittest.skipUnless(os.getenv('DSH_TEST_BIN'), 'set DSH_TEST_BIN to run official dsh')
+class WebRelay(unittest.TestCase):
+    def test_real_web_waits_for_verification(self):
+        # Exercise the real listener and relay locally. Only the boot and
+        # restore events are simulated. No CRIU or guest privileges required.
+        fixture = Path(__file__).parent/'checkpoint'
+        temp = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temp.cleanup)
+        tmp = temp.name
+        root = Path(tmp)
+        route = root/'checkpoint-web'
+        route.mkdir()
+        for name in ('barrier.cjs', 'bridge.py'):
+            (root/name).write_text((fixture/name).read_text().replace('/run/', tmp + '/'))
+        status = root/'checkpoint-status'
+        status.write_text('0 web\n1 restore 0\n')
+        env = dict(HOME=tmp, PATH=os.environ['PATH'], DSH_HOME=tmp+'/.dsh', NO_COLOR='1',
+                   NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
+        command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--no-open', '--host',
+                   '127.0.0.1', '--port', '8080', '--public-url', 'http://127.0.0.1:8080',
+                   '--trusted-host', '127.0.0.1:8080']
+        relay = sp.Popen([sys.executable, '-ISB', 'bridge.py'], cwd=root, stdout=sp.PIPE)
+        self.addCleanup(relay.stdout.close)
+        self.addCleanup(relay.wait, timeout=5)
+        self.addCleanup(relay.kill)
+        child = sp.Popen(command, env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        self.addCleanup(child.wait, timeout=5)
+        self.addCleanup(child.kill)
+
+        def wait_for(path):
+            end = time.monotonic() + 30
+            while not path.exists():
+                if child.poll() is not None or relay.poll() is not None or time.monotonic() >= end:
+                    self.fail('missing Web checkpoint stage ' + path.name)
+                time.sleep(.05)
+
+        wait_for(route/'broker')
+        wait_for(root/'before')
+        self.assertFalse((root/'after').exists())
+        (root/'checkpoint-release').touch()
+        wait_for(route/'connected')
+        self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening', 'announced')))
+        self.assertTrue((root/'before').read_bytes() == (root/'after').read_bytes())
+        with status.open('a') as log:
+            log.write('2 proof 1\n')
+            log.flush()
+            self.assertFalse(select.select([relay.stdout], [], [], .2)[0])
+            client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
+            try:
+                client.request('GET', '/')
+                self.assertEqual(client.getresponse().status, 401)
+            finally:
+                client.close()
+            log.write('3 http 401\n4 done\n')
+        self.assertTrue(select.select([relay.stdout], [], [], 6)[0])
+        url = relay.stdout.readline().decode().strip()
+        self.assertTrue(url.startswith('http://127.0.0.1:8080/?token='))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
+        try:
+            with opener.open(url, timeout=5) as page:
+                valid = page.status == 200 and 'token=' not in page.geturl() and b'<html' in page.read().lower()
+        except Exception:
+            self.fail('local Web handoff failed')
+        self.assertTrue(valid)
+        relay.terminate()
+        self.assertEqual(child.wait(timeout=8), 0)
+
+
 class Roundtrip(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location('roundtrip', Path(__file__).parent/'checkpoint/roundtrip.py')
@@ -124,6 +233,23 @@ class Roundtrip(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.lab.claim(self.root, b'second')
         self.assertTrue(self.complete.exists())
+
+    def test_keep_worker_ids_free(self):
+        with patch.object(self.lab.sp, 'Popen') as launch:
+            child = launch.return_value.__enter__.return_value
+            child.wait.return_value = 0
+            pids = iter([4, 5, 6])
+            def spawn(command):
+                self.assertEqual(command, ['/bin/true'])
+                child.pid = next(pids)
+                return launch.return_value
+            launch.side_effect = spawn
+            self.lab.reserve_ids(6)
+            self.assertEqual(launch.call_count, 3)
+            for invalid in (1, 10000):
+                with self.assertRaises(RuntimeError):
+                    self.lab.reserve_ids(invalid)
+            self.assertEqual(launch.call_count, 3)
 
     def test_incomplete_image(self):
         self.complete.unlink()

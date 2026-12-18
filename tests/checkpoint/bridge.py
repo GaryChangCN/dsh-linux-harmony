@@ -21,6 +21,17 @@ def verified(records):
             records[-3:] == ['proof 1', 'http 401', 'done'])
 
 
+def wait_verified(until):
+    # Receiving a URL can precede the HTTP check. Keep it private until
+    # verification finishes, using the original relay deadline.
+    while time.monotonic() < until:
+        records = state()
+        if 'done' in records:
+            return verified(records)
+        time.sleep(.1)
+    return False
+
+
 def main():
     until = time.monotonic() + 160
     while not endpoint.parent.exists():
@@ -49,12 +60,7 @@ def main():
                     data.extend(buf)
                 if not re.fullmatch(rb'http://127\.0\.0\.1:8080/\?token=[\w-]+\n', data):
                     return 1
-                for _ in range(100):
-                    records = state()
-                    if 'done' in records:
-                        break
-                    time.sleep(.1)
-                if not verified(records):
+                if not wait_verified(until):
                     return 1
                 sys.stdout.buffer.write(data)
                 sys.stdout.buffer.flush()

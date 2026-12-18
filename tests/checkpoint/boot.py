@@ -12,6 +12,7 @@ import time
 base = Path('/var/lib/dsh-checkpoint')
 result = Path('/run/checkpoint-status')
 gate = Path('/run/checkpoint-release')
+route = Path('/run/checkpoint-web')
 tool = '/opt/checkpoint/criu'
 started = time.monotonic()
 
@@ -65,6 +66,30 @@ def wait_for(path, proc=None, timeout=30):
 
 def boot_digest():
     return hashlib.sha256(Path('/proc/sys/kernel/random/boot_id').read_bytes()).digest()
+
+
+def wait_for_web():
+    # A restored JS stack can prove its identity before libuv starts listening.
+    # Leave time for sync and the broker's 160 s handoff deadline.
+    until = min(time.monotonic() + 90, started + 145)
+    last_errno = 0
+    while (remaining := until - time.monotonic()) > 0:
+        client = http.client.HTTPConnection('10.0.2.15', 8080, timeout=min(3, remaining))
+        try:
+            client.request('GET', '/', headers={'Host': '127.0.0.1:8080'})
+            status = client.getresponse().status
+            record('http', status)
+            return status == 401
+        except OSError as error:
+            last_errno = error.errno or 0
+        finally:
+            client.close()
+        time.sleep(.1)
+    record('failure', 'HttpTimeout', last_errno)
+    for stage in ('returned', 'listening', 'announced', 'connected'):
+        if os.path.lexists(route / stage):
+            record('location', stage)
+    return False
 
 
 def probe(name, command):
@@ -129,19 +154,7 @@ def probe(name, command):
     with open(os.open(home / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
         ok = src.read(65) == (image / 'proof').read_bytes()
     record('proof', int(ok))
-    if ok and name == 'web':
-        for _ in range(100):
-            try:
-                client = http.client.HTTPConnection('10.0.2.15', 8080, timeout=3)
-                client.request('GET', '/', headers={'Host': '127.0.0.1:8080'})
-                response = client.getresponse()
-                record('http', response.status)
-                client.close()
-                return response.status == 401
-            except OSError:
-                time.sleep(.1)
-        return False
-    return ok
+    return ok and (name != 'web' or wait_for_web())
 
 
 def run():
@@ -156,7 +169,6 @@ def run():
     if not Path('/sys/fs/cgroup/cgroup.controllers').exists():
         sp.run(['mount', '-t', 'cgroup2', 'none', '/sys/fs/cgroup'], timeout=8)
     user = pwd.getpwnam('dsh')
-    route = Path('/run/checkpoint-web')
     route.mkdir(mode=0o700)
     os.chown(route, user.pw_uid, user.pw_gid)
     record('begin')

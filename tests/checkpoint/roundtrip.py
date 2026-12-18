@@ -10,7 +10,7 @@ import sys
 import time
 
 node = sys.argv[1:] == ['node']
-name = 'hs-roundtrip-node' if node else 'hs-roundtrip'
+name = 'hs-roundtrip-node-v4' if node else 'hs-roundtrip'
 root = Path('/tmp') / name
 store = Path.home() / ('.' + name)
 
@@ -52,9 +52,12 @@ def node_fixture():
     script = '''
 const fs = require('node:fs')
 const key = require('node:crypto').randomBytes(32)
-const a = new Int32Array(new SharedArrayBuffer(4))
 fs.writeFileSync('before', key)
-while (!fs.existsSync('go')) Atomics.wait(a, 0, 0, 100)
+// No timed waits here. The new kernel has a different clock origin.
+let polls = 0
+while (!fs.existsSync('go')) {
+  if (++polls > 2000000) process.exit(1)
+}
 fs.writeFileSync('after', key)
 '''
     return [dest / 'ld-musl-aarch64.so.1', '--library-path', dest, dest / 'node',
@@ -85,7 +88,10 @@ def save(boot):
             data = before.read_bytes()
             if child.poll() is not None or not (len(data) == 32 if node else data.strip().isdigit()):
                 raise RuntimeError('fixture failed')
-            threads = len(list(Path(f'/proc/{child.pid}/task').iterdir()))
+            tasks = [int(f.name) for f in Path(f'/proc/{child.pid}/task').iterdir()]
+            threads = len(tasks)
+            if node:
+                (root / 'last-task').write_text(str(max(tasks)))
             print('HSBench THREADS', threads, flush=True)
             if node and threads < 2:
                 raise RuntimeError('expected worker threads')
@@ -120,8 +126,10 @@ def restore(boot):
     shutil.copytree(store, root)
     if node:
         node_fixture()
-    # Consume the former child's PID so the restore helper cannot occupy it.
-    sp.run(['/bin/true'], check=True)
+        reserve_ids(int((root / 'last-task').read_text()))
+    else:
+        # Single-threaded BusyBox images predate the last-task field.
+        sp.run(['/bin/true'], check=True)
     checkpoint('restore', '-d', '--pidfile', root / 'pid')
     (root / 'go').touch(exist_ok=False)
     pid = int((root / 'pid').read_text())
@@ -134,6 +142,21 @@ def restore(boot):
             return
         time.sleep(.025)
     raise TimeoutError('missing proof')
+
+
+def reserve_ids(last):
+    # In a new PID namespace the restore helper can occupy the ID of
+    # either the old leader or a worker. Leave all of them free.
+    if not 1 < last < 64:
+        raise RuntimeError('unexpected task range')
+    for _ in range(64):
+        with sp.Popen(['/bin/true']) as child:
+            if child.wait() != 0:
+                raise RuntimeError('fixture setup failed')
+            if child.pid >= last:
+                break
+    else:
+        raise RuntimeError('could not reserve fixture IDs')
 
 
 def main():
