@@ -31,7 +31,7 @@ export struct WorkspacePane {
   @StorageLink('appPalette') p: AppPalette = makePalette('blue', true);
   @Link @Watch('directoryChanged') folder: Folder;
   @Link @Watch('queryChanged') query: string;
-  @Link details: boolean;
+  @Link @Watch('detailsChanged') details: boolean;
   @Prop inset: number;
   @Prop busy: boolean;
   @Prop hint: string;
@@ -64,6 +64,15 @@ export struct WorkspacePane {
 
   aboutToDisappear(): void {
     this.request++;
+  }
+
+  // An outgoing sheet can finish animating after another one has opened.
+  // Invalidate the read on the visibility change, never on animation end.
+  private detailsChanged(): void {
+    if (!this.details) {
+      this.request++;
+      this.content = undefined;
+    }
   }
 
   private directoryChanged(): void {
@@ -332,7 +341,8 @@ export struct WorkspacePane {
           }
           if (!this.selected) {
             TextInput({ text: this.pathInput, placeholder: '输入 Linux 绝对路径' })
-              .fontColor(this.p.foreground).backgroundColor(this.p.raised).caretColor(this.p.accent)
+              .fontColor(this.p.foreground).backgroundColor(this.p.dark ? this.p.raised : this.p.background)
+              .caretColor(this.p.accent).enterKeyType(EnterKeyType.Go)
               .onChange((value: string) => { this.pathInput = value; })
               .onSubmit(() => this.jump())
             Button('前往目录').width('100%').fontColor(this.p.onAccent).backgroundColor(this.p.accent)
@@ -410,8 +420,7 @@ export struct WorkspacePane {
       .backgroundColor(this.p.background)
       .bindSheet($$this.details, this.inspector(), {
         height: this.selected ? '82%' : '65%', preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
-        width: this.wide ? 440 : '100%', backgroundColor: this.p.surface, showClose: false, dragBar: !this.wide,
-        onDisappear: () => { this.request++; this.content = undefined; }
+        width: this.wide ? 440 : '100%', backgroundColor: this.p.surface, showClose: false, dragBar: !this.wide
       })
   }
 }

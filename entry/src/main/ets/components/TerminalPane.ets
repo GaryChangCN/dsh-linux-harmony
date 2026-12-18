@@ -20,7 +20,7 @@ export struct TerminalPane {
   @Prop name: string;
   @Prop unread: boolean;
   @Prop inset: number;
-  @Link terminalDrawer: boolean;
+  @Link @Watch('drawerChanged') terminalDrawer: boolean;
   @Require sessions: TerminalSessions;
   @State private shellOutput: TerminalLine = splitTerminalLine([]);
   @State private currentTerminal: string = '';
@@ -44,6 +44,13 @@ export struct TerminalPane {
   aboutToDisappear(): void {
     this.sessions.onScreenChange = undefined;
     clearTimeout(this.restoreTimer);
+  }
+
+  private drawerChanged(): void {
+    if (!this.terminalDrawer) {
+      this.renameTerminal = '';
+      this.renameValue = '';
+    }
   }
 
   private refresh(): void {
@@ -347,8 +354,7 @@ export struct TerminalPane {
       .padding({ bottom: this.inset })
       .bindSheet($$this.terminalDrawer, this.terminalSessionsPanel(), {
         preferType: SheetType.BOTTOM, width: '100%', height: '65%',
-        backgroundColor: this.palette.surface, showClose: false, dragBar: true,
-        onDisappear: () => { this.renameTerminal = ''; this.renameValue = ''; }
+        backgroundColor: this.palette.surface, showClose: false, dragBar: true
       })
   }
 }
