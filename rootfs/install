@@ -18,6 +18,7 @@ printf 'hvc0::once:/usr/local/bin/dsh-console\n::shutdown:/bin/sync\n' >/etc/ini
 mkdir -p /tmp/npm /opt/dsh/v8-cache
 chown dsh:dsh /opt/dsh /tmp/npm /opt/dsh/v8-cache
 su -s /bin/sh dsh -c 'HOME=/tmp/npm npm_config_nodedir=/usr npm ci --libc=musl --no-audit --no-fund --prefer-offline'
+su -s /bin/sh dsh -c 'python3 /input/dsh/share-zod.py /opt/dsh'
 find /opt/dsh/node_modules -type f \( -name '*.js.map' -o -name '*.d.ts.map' \) -delete
 chown root:root /opt/dsh
 chown -R root:root /opt/dsh/node_modules
