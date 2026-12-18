@@ -30,3 +30,7 @@
 完整构建默认执行首次启动、服务重启和复用原盘启动。另开一次 `gh workflow run full-hap.yml -f component=all -f compare_cache=true` 可以单独对照 AOT 页缓存。该模式交替使用同一内核、同一 EROFS 及两种执行器。每次都新建可写盘，依次运行大缓存、标准容量、标准容量、大缓存。下载 `timings` 后按 `wide1`、`stock1`、`stock2`、`wide2` 检查耗时。两组各自仅有两次样本，波动超过差值时保留原设置。
 
 当前默认每个执行线程 16384 条记录，`scripts/link.py --stock-cache` 可在本机构建上游 512 条记录的对照版本。它缓存已校验的只读页标识，继续检查每次映射的有效性。两种执行器均要求 DSH 进程与各工具的执行计数大于零。计数针对整个进程，包含动态库。另用相同 Node 选项检查编译缓存目录中是否有预生成文件。该目录检查不等于 V8 实际采纳的条目数，后者只在原生 Alpine 对照中单独测量。
+
+## 验证 DSH 依赖共享
+
+变更 DSH 锁文件时先运行 `python3 -m unittest discover -s tests -p test_share.py`。在构建日志中检查 `Shared duplicate Zod packages` 的结果。若数量变为零，核实上游是否已经合并依赖。不要强制把不同版本指向同一目录。先跑 `component=web` 检查 V8 缓存，再跑 `component=all` 检查完整服务和令牌轮换。同机对照应固定 Node 版本、用户目录的初始状态、启动命令和缓存预热方式，每次使用新进程，交替运行两个版本。服务器日志中只保留计数，勿输出启动地址。
