@@ -38,3 +38,5 @@
 运行 `node tests/web-cache.mjs` 检查内置模块命中、外部插件回退和条件变化。构建时核对 `Indexed built-in Web imports`，在完整镜像上验证服务就绪、首页、重启和令牌轮换。仅统计路径数量不能推断启动耗时。
 
 构建镜像时，`dsh/prepare.mjs` 比较原始与优化后的安装依赖图、模型目录、协议、登录方法和文件差异，创建两种 MCP 传输对象并用子进程读取 Node 版本。随后 `dsh/warm-late.mjs` 在断网的新进程中验证按需加载的导出与 ESM 一致。真机需分别记录镜像更新、复用原盘和仅重启服务的耗时，并检查延迟功能的首次调用。不要使用真实账号或外部服务做离线测试。
+
+在安装目录（镜像内为 `/opt/dsh`）运行 `NODE_COMPILE_CACHE="$PWD/v8-cache" NARB_DISABLE_NATIVE_CACHE=1 node /path/to/tests/plugin-startup.mjs`。使用独立的空白 HOME 和 DSH_HOME，保持插件顺序一致。脚本仅在测试进程中暴露内部函数，记录入口导入、首次和第二次本地调用耗时。MCP 仅创建传输对象，遥测仅检查 HTTP 实现，模型仅枚举提供方。结果受共享依赖和测试插桩影响，不能直接相加推算首页耗时或视作端到端联网验证。
