@@ -34,3 +34,5 @@
 ## 验证 DSH 依赖共享
 
 变更 DSH 锁文件时先运行 `python3 -m unittest discover -s tests -p test_share.py`。在构建日志中检查 `Shared duplicate Zod packages` 的结果。若数量变为零，核实上游是否已经合并依赖。不要强制把不同版本指向同一目录。先跑 `component=web` 检查 V8 缓存，再跑 `component=all` 检查完整服务和令牌轮换。同机对照应固定 Node 版本、用户目录的初始状态、启动命令和缓存预热方式，每次使用新进程，交替运行两个版本。服务器日志中只保留计数，勿输出启动地址。
+
+运行 `node tests/web-cache.mjs` 检查内置模块命中、外部插件回退和条件变化。构建时核对 `Indexed built-in Web imports`，在完整镜像上验证服务就绪、首页、重启和令牌轮换。仅统计路径数量不能推断启动耗时。

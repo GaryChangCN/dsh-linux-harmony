@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Precompile the actual web graph in a disposable, offline ARM64 home."""
+import json
 import re
 from pathlib import Path
 import time
@@ -51,3 +52,11 @@ with patch.object(service, 'COMMAND', cmd):
     finally:
         dsh.close()
 assert sum(p.is_file() for p in Path('/opt/dsh/v8-cache').rglob('*')) > 50
+
+imports = json.loads(Path('/opt/dsh/v8-cache/web-imports.json').read_text())
+assert len(imports) > 100
+root = Path('/opt/dsh/node_modules')
+for path in set(imports.values()) - {None}:
+    module = (root/path).resolve(strict=True)
+    assert module.is_relative_to(root) and module.is_file()
+print('Indexed built-in Web imports:', len(imports))

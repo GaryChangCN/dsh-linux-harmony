@@ -20,3 +20,5 @@ jobs:
           package-manager-cache: false
       - name: Check browser handoff
         run: node --experimental-strip-types tests/browser-links.mjs
+      - name: Check Web import cache and plugin fallback
+        run: node tests/web-cache.mjs

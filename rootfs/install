@@ -10,6 +10,7 @@ mkdir -p /opt/dsh /usr/local/bin /var/lib/dsh /run /tmp /proc /sys /dev
 cd /opt/dsh
 cp /input/lock/package*.json /input/lock/LICENSE-DSH ./
 cp /input/broker/session_agent.py /input/broker/dsh_service.py ./
+install -m644 /input/dsh/web-cache.cjs /opt/dsh/web-cache.cjs
 install -m755 /input/dsh/launch /usr/local/bin/dsh
 install -m755 /input/rootfs/console /usr/local/bin/dsh-console
 rm -f /sbin/init

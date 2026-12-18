@@ -2,4 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 export NARB_DISABLE_NATIVE_CACHE=1
 export NODE_COMPILE_CACHE=/opt/dsh/v8-cache
-exec /usr/bin/node /opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"
+cli=/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
+if [ "${1:-}" = web ] && [ -f "$NODE_COMPILE_CACHE/web-imports.json" ]; then
+    exec /usr/bin/node --require=/opt/dsh/web-cache.cjs "$cli" "$@"
+fi
+exec /usr/bin/node "$cli" "$@"
