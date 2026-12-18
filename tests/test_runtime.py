@@ -72,6 +72,66 @@ class Runtime(unittest.TestCase):
         self.assertIn('message', self.cmd('export', name='link'))
         self.assertEqual(self.cmd('list')['files'], [])
 
+    def test_browse_paged_snapshot_and_hidden(self):
+        folder = self.dsh.root / '项目 #1'
+        folder.mkdir()
+        (folder / '.hidden').mkdir()
+        for i in range(300):
+            (folder / str(i)).touch()
+        page = self.cmd('browse', path=str(folder))
+        self.assertTrue(page['writable'])
+        names = list(page['entries'])
+        (folder / 'later').touch()
+        while page['more']:
+            page = self.cmd('browse_next', offset=len(names))
+            names.extend(page['entries'])
+        self.assertEqual(sorted(entry['name'] for entry in names), sorted(map(str, range(300))))
+        self.assertIsNone(self.dsh.listing)
+        self.assertIn('message', self.cmd('browse_next', offset=300))
+        page = self.cmd('browse', path=str(folder), hidden=True)
+        names = list(page['entries'])
+        while page['more']:
+            page = self.cmd('browse_next', offset=len(names))
+            names.extend(page['entries'])
+        self.assertIn(dict(name='.hidden', kind='folder'), names)
+        self.assertIn(dict(name='later', kind='file'), names)
+        self.assertIn(dict(name='项目 #1', kind='folder'),
+                      self.cmd('browse', path=str(self.dsh.root))['entries'])
+
+    def test_scoped_transfer_survives_parent_rename(self):
+        folder = self.dsh.documents / 'other'
+        folder.mkdir()
+        name = '示例.txt'
+        payload = base64.b64encode(b'hello').decode()
+        self.assertEqual(self.cmd('import_at', path=str(folder), name=name, size=5)['size'], 5)
+        moved = folder.rename(self.dsh.documents / 'moved')
+        folder.mkdir()
+        self.assertEqual(self.cmd('write_file', offset=0, data=payload)['offset'], 5)
+        self.assertFalse((folder / name).exists())
+        self.assertFalse((self.dsh.root / name).exists())
+        self.assertEqual(self.cmd('export_at', path=str(moved), name=name)['size'], 5)
+        self.assertEqual(self.cmd('read_file', offset=0)['data'], payload)
+        self.assertIn('message', self.cmd('import_at', path=str(moved), name=name, size=5))
+        self.assertIsNone(self.dsh.folder_fd)
+        self.cmd('import_at', path=str(folder), name='tmp', size=5)
+        self.cmd('cancel')
+        self.assertFalse(list(folder.iterdir()))
+
+    def test_browse_rejects_links_special_files_and_bad_paths(self):
+        folder = self.dsh.root
+        (folder / 'jump').symlink_to(self.dsh.documents)
+        os.mkfifo(folder / 'pipe')
+        entries = self.cmd('browse', path=str(folder))['entries']
+        self.assertIn(dict(name='jump', kind='link'), entries)
+        self.assertIn(dict(name='pipe', kind='special'), entries)
+        for path in ('', 'relative', '/proc', '/sys', '/dev', '/dev/fd', '//proc', '/./proc',
+                     str(folder) + '/..', str(folder / 'jump'), str(folder / 'jump' / 'deepseek-harness')):
+            self.assertIn('message', self.cmd('browse', path=path))
+            self.assertIn('message', self.cmd('import_at', path=path, name='blocked', size=1))
+        for name in ('jump', 'pipe', 'x/y', '..', '.', 'a\nb', '.upload-temp'):
+            self.assertIn('message', self.cmd('export_at', path=str(folder), name=name))
+        self.assertIsNone(self.dsh.folder_fd)
+
     def test_ready_counts_only_launched_process(self):
         child = unittest.mock.Mock(pid=17)
         self.dsh.process = child

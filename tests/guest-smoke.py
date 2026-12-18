@@ -112,6 +112,28 @@ def boot(runner, library, disk, sample, timings):
             send('open')
             wait('opened', 30)
             command('test "$(id -u)" != 0')
+            # Use a synthetic directory outside the default workspace. A second
+            # boot of the same overlay must see the first boot's exact bytes.
+            def file_request(op, **fields):
+                send(op, 'dsh', **fields)
+                reply = wait('file', 30)
+                if reply.get('message'):
+                    raise RuntimeError('Guest file request failed: ' + op)
+                return reply
+
+            home = '/home/dsh'
+            fixture = home + '/browse-test'
+            assert dict(name='home', kind='folder') in file_request('browse', path='/')['entries']
+            data = base64.b64encode(b'workspace-check').decode()
+            if sample != 'reopen':
+                command('mkdir ~/browse-test')
+                file_request('import_at', path=fixture, name='check.txt', size=15)
+                assert file_request('write_file', offset=0, data=data)['offset'] == 15
+            assert dict(name='browse-test', kind='folder') in file_request('browse', path=home)['entries']
+            assert dict(name='check.txt', kind='file') in file_request('browse', path=fixture)['entries']
+            assert file_request('export_at', path=fixture, name='check.txt')['size'] == 15
+            assert file_request('read_file', offset=0)['data'] == data
+            print(sample, 'directory browsing and transfer verified', flush=True)
             # Use shell builtins only between process exit and reading its slot.
             # The fixed-size kernel table is indexed by PID modulo 32.
             for tool in ('git', 'curl', 'wget', 'node'):
