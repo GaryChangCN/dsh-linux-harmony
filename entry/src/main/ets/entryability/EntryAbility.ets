@@ -13,6 +13,12 @@ export default class EntryAbility extends UIAbility {
     initializeAppearance(this.context);
   }
   onWindowStageCreate(stage: window.WindowStage): void {
+    AppStorage.setOrCreate<boolean>('keyboardVisible', false);
+    stage.getMainWindow().then((main: window.Window) => {
+      main.on('keyboardHeightChange', (height: number) => {
+        AppStorage.setOrCreate<boolean>('keyboardVisible', height > 0);
+      });
+    }).catch(() => {});
     AppStorage.setOrCreate<string>('privacyDestination', this.page);
     stage.loadContent(hasPrivacyConsent(this.context) ? this.page : 'pages/Privacy').then(async () => {
       applyAppearance(this.context);

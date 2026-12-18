@@ -3,25 +3,42 @@ import { fileIo as fs, picker, fileUri } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { TerminalSessions } from '../input/TerminalSessions';
-import { describePreview, FilePreview } from './FileView';
+import { describePreview, FilePreview, Folder, emptyFolder } from './FileView';
 
 const BLOCK = 12288;
 
 export class Workspace {
+  private path: string;
   private channel: TerminalSessions;
   private selector: picker.DocumentViewPicker;
   private cache: string;
   private codec: util.Base64Helper = new util.Base64Helper();
 
-  constructor(channel: TerminalSessions, context: common.UIAbilityContext) {
+  constructor(channel: TerminalSessions, context: common.UIAbilityContext, path: string) {
+    this.path = path;
     this.channel = channel;
     this.cache = context.cacheDir + '/dsh-export.tmp';
     this.selector = new picker.DocumentViewPicker(context);
   }
 
+  async browse(hidden: boolean): Promise<Folder> {
+    const folder = emptyFolder(this.path, hidden);
+    let page = await this.channel.exchange({ id: 'dsh', op: 'browse', path: this.path, hidden: hidden });
+    folder.writable = page.writable === true;
+    folder.truncated = page.truncated === true;
+    while (true) {
+      if (!page.entries || (page.more && !page.entries.length) || folder.entries.length + page.entries.length > 8192) {
+        throw new Error('目录数据不完整，请刷新重试');
+      }
+      for (const entry of page.entries) folder.entries.push(entry);
+      if (!page.more) return folder;
+      page = await this.channel.exchange({ id: 'dsh', op: 'browse_next', offset: folder.entries.length });
+    }
+  }
+
   // Read one broker chunk only. Never create a file or pass its contents to ArkWeb.
   async preview(name: string): Promise<FilePreview> {
-    const result = await this.channel.exchange({ id: 'dsh', op: 'export', name: name });
+    const result = await this.channel.exchange({ id: 'dsh', op: 'export_at', path: this.path, name: name });
     try {
       const part = await this.channel.exchange({ id: 'dsh', op: 'read_file', offset: 0 });
       const bytes = part.data ? this.codec.decodeSync(part.data) : new Uint8Array(0);
@@ -41,7 +58,7 @@ export class Workspace {
     const file = await fs.open(uris[0], fs.OpenMode.READ_ONLY);
     try {
       const size = (await fs.stat(file.fd)).size;
-      await this.channel.exchange({ id: 'dsh', op: 'import', name: name, size: size });
+      await this.channel.exchange({ id: 'dsh', op: 'import_at', path: this.path, name: name, size: size });
       let offset = 0;
       do {
         const buffer = new ArrayBuffer(Math.min(BLOCK, size - offset));
@@ -78,7 +95,7 @@ export class Workspace {
   }
 
   private async receive(name: string, progress: (value: number) => void): Promise<void> {
-    const result = await this.channel.exchange({ id: 'dsh', op: 'export', name: name });
+    const result = await this.channel.exchange({ id: 'dsh', op: 'export_at', path: this.path, name: name });
     const size = result.size ?? 0;
     const file = await fs.open(this.cache, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+import { startupSteps, startupStep } from '../entry/src/main/ets/runtime/Startup.ts'
 import assert from 'node:assert/strict'
 import { splitTerminalLine, terminalInk } from '../entry/src/main/ets/input/TerminalLine.ts'
-import { visibleFiles, describePreview, fileType, fileSize } from '../entry/src/main/ets/runtime/FileView.ts'
+import { visibleFiles, describePreview, fileType, fileSize, breadcrumbs, childPath, parentPath, entryType, HOME, WORKSPACE } from '../entry/src/main/ets/runtime/FileView.ts'
 
 const plain = { text: 'hello', foreground: -1, background: -1, bold: false }
 const color = { text: 'world\nready\nuser', foreground: 0xabcdef, background: 0x123456, bold: true }
@@ -21,15 +22,27 @@ assert.equal(terminalInk(0x97e5bf, 0x000000, false), 0x97e5bf)
 assert.ok(terminalInk(0x97e5bf, -1, false) < 0x97e5bf)
 assert.ok(terminalInk(0x101010, -1, true) > 0x101010)
 
-const source = ['demo.TS', 'image.PNG', 'a.ts', '说明.md', 'z.tar.gz']
-assert.deepEqual(visibleFiles(source, ' .tS ', '名称升序'), ['a.ts', 'demo.TS'])
-assert.deepEqual(visibleFiles(source, '.ts', '名称降序'), ['demo.TS', 'a.ts'])
-assert.deepEqual(visibleFiles(source, '说明', '类型'), ['说明.md'])
+const source = ['demo.TS', 'image.PNG', 'a.ts', '说明.md', 'z.tar.gz'].map(name => ({ name, kind: 'file' }))
+const names = (files, query, order) => visibleFiles(files, query, order).map(f => f.name)
+assert.deepEqual(names(source, ' .tS ', '名称升序'), ['a.ts', 'demo.TS'])
+assert.deepEqual(names(source, '.ts', '名称降序'), ['demo.TS', 'a.ts'])
+assert.deepEqual(names(source, '说明', '类型'), ['说明.md'])
 assert.deepEqual(visibleFiles([], '', '类型'), [])
-assert.deepEqual(visibleFiles(source, '***', '类型'), [])
-const sorted = visibleFiles(source, '', '类型')
+assert.deepEqual(names(source, '***', '类型'), [])
+const sorted = names(source, '', '类型')
 assert.equal(sorted.indexOf('a.ts') + 1, sorted.indexOf('demo.TS'))
-assert.equal(source[0], 'demo.TS')
+assert.equal(source[0].name, 'demo.TS')
+const mixed = [...source, { name: '项目', kind: 'folder' }, { name: 'bin', kind: 'link' }]
+for (const order of ['名称升序', '名称降序', '类型']) assert.equal(names(mixed, '', order)[0], '项目')
+assert.equal(entryType(mixed.at(-1)), '符号链接')
+assert.equal(parentPath('/'), '/')
+assert.equal(parentPath('/usr'), '/')
+assert.equal(childPath('/', 'usr'), '/usr')
+assert.equal(childPath(HOME, '资料 1'), '/home/dsh/资料 1')
+assert.deepEqual(breadcrumbs('/'), [{ title: '/', path: '/' }])
+assert.equal(breadcrumbs(WORKSPACE).at(-1).path, WORKSPACE)
+assert.equal(breadcrumbs(WORKSPACE)[2].path, HOME)
+assert.equal(breadcrumbs('/a/a/a').at(-2).path, '/a/a')
 assert.equal(fileType('image.PNG'), '图片')
 assert.equal(fileType('z.tar.gz'), '压缩包')
 assert.equal(fileType('txt'), '文件')
@@ -45,3 +58,11 @@ for (const text of ['\x00data', 'bad\ufffd', '\x1b[31m']) {
 assert.throws(() => describePreview(1, 0, ''))
 assert.throws(() => describePreview(0, 4, 'more'))
 assert.throws(() => describePreview(-1, 0, ''))
+
+for (const restart of [false, true]) {
+  const phases = restart ? ['starting', 'ready'] : ['disk', 'linux', 'starting', 'ready']
+  assert.equal(startupSteps(restart).length, phases.length)
+  phases.forEach((phase, i) => assert.equal(startupStep(phase, restart), i))
+  assert.equal(startupStep('failed', restart), -1)
+  assert.equal(startupStep('stopping', restart), -1)
+}

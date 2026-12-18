@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import guest, { TerminalRun } from 'libharmosail.so';
 import { util } from '@kit.ArkTS';
+import type { FileEntry } from '../runtime/FileView';
 import { TerminalLine, splitTerminalLine } from './TerminalLine';
 
 export class TerminalSession {
@@ -30,7 +31,9 @@ export interface LinuxInfo {
 
 export interface BrokerEvent {
   url?: string;
-  files?: string[];
+  entries?: FileEntry[];
+  writable?: boolean;
+  truncated?: boolean;
   more?: boolean;
   size?: number;
   offset?: number;
@@ -46,6 +49,8 @@ export interface BrokerEvent {
   seq?: number;
 }
 export interface BrokerCommand {
+  path?: string;
+  hidden?: boolean;
   name?: string;
   size?: number;
   offset?: number;

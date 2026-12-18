@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink } from '../runtime/BrowserLinks';
+import { startupSteps, startupStep } from '../runtime/Startup';
 import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { KeyboardAvoidMode } from '@kit.ArkUI';
+import { KeyboardAvoidMode, SymbolGlyphModifier } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { picker } from '@kit.CoreFileKit';
 import guest from 'libharmosail.so';
@@ -12,15 +13,16 @@ import { BrokerEvent, TerminalSession, TerminalSessions, LinuxInfo } from '../in
 import { hasBundledDesktop, prepareBundledDesktop } from '../storage/DesktopStarter';
 import { startSpaceNotice } from '../storage/StartSpace';
 import { WorkspacePane } from '../components/WorkspacePane';
-import { FilePreview } from '../runtime/FileView';
+import { FilePreview, Folder, emptyFolder } from '../runtime/FileView';
 import { Workspace } from '../runtime/Workspace';
 import { SettingsPanel } from '../components/SettingsPanel';
-import { SessionHeader } from '../components/SessionHeader';
+import { CompactNavigation, DESTINATIONS, FLOATING_TABS, NavigationBar } from '../components/NavigationBar';
 import { TerminalPane } from '../components/TerminalPane';
 import { savePrivacyConsent } from '../privacy/PrivacyPolicy';
 
 PersistentStorage.persistProp<number>('dshMemory', 1536);
 PersistentStorage.persistProp<number>('dshCpus', 0);
+PersistentStorage.persistProp<number>('terminalFontSize', 14);
 const ORIGIN = WEB_ORIGIN + '/';
 let engineStarted = false;
 
@@ -38,15 +40,22 @@ struct Index {
   @State suspending: boolean = false;
   @State resumeNote: string = '';
   private sleepRequest: SleepRequest = new SleepRequest();
-  @State tab: number = 0;
+  @State @Watch('tabChanged') tab: number = 0;
   @State phase: string = 'disk';
   @State detail: string = '';
   @State launch: string = '';
   @State webError: boolean = false;
+  @State loadingPage: boolean = false;
   @State online: boolean = false;
   @State lowSpace: boolean = false;
   @State info: LinuxInfo | undefined = undefined;
-  @State files: string[] = [];
+  @State folder: Folder = emptyFolder();
+  @State fileDetails: boolean = false;
+  @State query: string = '';
+  private history: string[] = [];
+  @StorageLink('keyboardVisible') keyboard: boolean = false;
+  private bar: NavigationBar = new NavigationBar();
+  private hiddenBar: NavigationBar = new NavigationBar(true);
   @State fileHint: string = '';
   @State busy: boolean = false;
   @State operation: string = '';
@@ -54,7 +63,6 @@ struct Index {
   @State terminalName: string = '';
   @State unread: boolean = false;
   @State drawer: boolean = false;
-  @State settings: boolean = false;
   @State trail: string[] = ['设置'];
   @State wide: boolean = false;
   @State notices: string[] = [];
@@ -76,7 +84,7 @@ struct Index {
     try {
       this.webError = false;
       this.web.loadUrl(this.launch);
-      this.settings = false;
+      this.loadingPage = true;
       this.tab = 0;
     } catch (_) {
       this.webError = true;
@@ -129,10 +137,15 @@ struct Index {
   onBackPress(): boolean {
     if (this.suspending) { this.cancelSleep(); return true; }
     if (this.drawer) { this.drawer = false; return true; }
-    if (this.settings) {
-      if (this.trail.length > 1) this.trail.pop();
-      else this.settings = false;
-      return true;
+    if (this.tab === 3 && this.trail.length > 1) { this.trail.pop(); return true; }
+    if (this.tab === 1) {
+      if (this.fileDetails) { this.fileDetails = false; return true; }
+      if (this.query) { this.query = ''; return true; }
+      if (this.history.length && this.online && !this.busy && !this.lowSpace) {
+        const previous = this.history.pop();
+        if (previous) this.listFiles(previous, this.folder.hidden, true);
+        return true;
+      }
     }
     if (this.tab !== 0) { this.tab = 0; return true; }
     try {
@@ -157,7 +170,10 @@ struct Index {
     this.unread = false;
     this.drawer = false;
     this.info = undefined;
-    this.files = [];
+    this.folder = emptyFolder();
+    this.query = '';
+    this.history = [];
+    this.fileDetails = false;
     this.fileHint = '';
     this.operation = '';
     this.busy = false;
@@ -210,6 +226,7 @@ struct Index {
     this.online = false;
     this.lowSpace = false;
     this.launch = '';
+    this.loadingPage = false;
     this.phase = 'failed';
     this.detail = message;
   }
@@ -237,7 +254,7 @@ struct Index {
       this.milestone = elapsedMs();
       this.online = true;
       this.phase = 'starting';
-      if (this.settings) this.sessions.requestSystemInfo();
+      if (this.tab === 3) this.sessions.requestSystemInfo();
       if (this.tab === 2) this.sessions.ensureShell();
       if (this.tab === 1) this.listFiles();
     }
@@ -260,6 +277,7 @@ struct Index {
     this.webError = false;
     const url = event.url ?? '';
     this.launch = this.phase === 'ready' && /^http:\/\/127\.0\.0\.1:8080\/\?token=[A-Za-z0-9_-]+$/.test(url) ? url : '';
+    this.loadingPage = !!this.launch;
     if (this.phase === 'ready' && !this.launch) {
       this.phase = 'failed';
       this.detail = 'DSH 返回了无法识别的本机地址。';
@@ -284,7 +302,8 @@ struct Index {
     if (this.lowSpace) return '手机存储空间不足';
     if (this.webError) return '暂时无法连接 DSH';
     switch (this.phase) {
-      case 'disk': return '正在准备工作区';
+      case 'disk': return '正在准备运行环境';
+      case 'ready': return this.loadingPage ? '正在加载对话页' : '运行中';
       case 'linux': return '正在启动 Alpine Linux';
       case 'starting': return '正在启动 DeepSeek Harness';
       case 'stopping': return '正在停止服务';
@@ -309,18 +328,32 @@ struct Index {
     } catch (_) { result.handleFileList([]); }
   }
 
-  private async listFiles(): Promise<void> {
+  private async listFiles(path: string = this.folder.path, hidden: boolean = this.folder.hidden,
+    returning: boolean = false): Promise<void> {
     if (!this.online || this.busy || this.lowSpace) return;
     const channel = this.sessions;
     this.busy = true;
-    this.operation = '正在读取工作区';
+    this.operation = '正在读取目录';
     try {
-      const res = await channel.exchange({ id: 'dsh', op: 'list' });
+      const next = await new Workspace(channel, this.context(), path).browse(hidden);
       if (channel !== this.sessions) return;
-      this.files = res.files ?? [];
-      this.fileHint = res.more ? '仅显示前 200 个文件，搜索范围限于此列表' : '';
+      if (this.folder.path !== path) {
+        if (!returning) {
+          if (this.history[this.history.length - 1] === path) this.history.pop();
+          else this.history = this.history.slice(-63).concat([this.folder.path]);
+        }
+        this.query = '';
+      }
+      this.folder = next;
+      this.fileHint = next.truncated ? '仅显示前 8192 项，搜索范围限于此列表' : '';
     } catch (e) {
-      if (channel === this.sessions) this.fileHint = (e as Error).message;
+      if (channel !== this.sessions) return;
+      if (path === this.folder.path && hidden === this.folder.hidden) {
+        this.folder = emptyFolder(path, hidden);
+        this.fileHint = (e as Error).message;
+      } else {
+        this.toast((e as Error).message);
+      }
     } finally {
       if (channel === this.sessions) this.busy = false;
     }
@@ -332,7 +365,7 @@ struct Index {
     this.busy = true;
     this.operation = '正在读取 ' + name;
     try {
-      return await new Workspace(channel, this.context()).preview(name);
+      return await new Workspace(channel, this.context(), this.folder.path).preview(name);
     } finally {
       if (channel === this.sessions) this.busy = false;
     }
@@ -341,7 +374,8 @@ struct Index {
   private async transfer(name: string): Promise<void> {
     if (!this.online || this.busy || this.lowSpace) return;
     const channel = this.sessions;
-    const space = new Workspace(channel, this.context());
+    const space = new Workspace(channel, this.context(), this.folder.path);
+    let showHidden = this.folder.hidden;
     const update = (value: number): void => {
       if (channel === this.sessions) this.progress = value;
     };
@@ -352,7 +386,11 @@ struct Index {
         if (await space.download(name, update)) this.toast('文件已导出');
       } else {
         const saved = await space.upload(update);
-        if (saved) this.toast('已导入 ' + saved);
+        if (saved) {
+          showHidden = showHidden || saved.startsWith('.');
+          this.query = '';
+          this.toast('已导入 ' + saved);
+        }
       }
     } catch (e) {
       if (channel !== this.sessions) return;
@@ -362,24 +400,20 @@ struct Index {
       if (channel === this.sessions) {
         this.progress = -1;
         this.busy = false;
-        if (!name) this.listFiles();
+        if (!name) this.listFiles(this.folder.path, showHidden);
       }
     }
   }
 
-  private select(tab: number): void {
-    this.tab = tab;
+  private tabChanged(): void {
+    const tab = this.tab;
+    if (!this.online || this.lowSpace) return;
+    if (tab === 3) this.sessions.requestSystemInfo();
     if (tab === 1) this.listFiles();
     if (tab === 2) {
       this.sessions.ensureShell();
       this.terminalChanged();
     }
-  }
-
-  private openSettings(): void {
-    this.trail = ['设置'];
-    this.settings = true;
-    if (this.online && !this.lowSpace) this.sessions.requestSystemInfo();
   }
 
   private confirmSleep(): void {
@@ -393,7 +427,6 @@ struct Index {
           this.toast('当前无法休眠');
           return;
         }
-        this.settings = false;
         this.sleepRequest.begin(elapsedMs());
         this.suspending = true;
         this.resumeNote = '';
@@ -493,12 +526,39 @@ struct Index {
           this.action(this.phase === 'stopped' ? '启动 DSH' : (this.lowSpace ? '恢复' : '重试'), () => this.retry(), true)
         }
         if (this.online && !this.lowSpace) {
-          this.action('打开终端', () => this.select(2))
+          this.action('打开终端', () => { this.tab = 2; })
         }
       } else {
-        LoadingProgress().width(26).height(26).color(this.p.accent)
-        if (this.phase === 'disk') {
-          Text('首次启动需要解压并校验系统镜像').fontSize(13).fontColor(this.p.muted)
+        if (startupStep(this.phase, this.restartSample) >= 0) {
+          Row({ space: 6 }) {
+            ForEach(startupSteps(this.restartSample), (label: string, index: number) => {
+              Column({ space: 10 }) {
+                if (index === startupStep(this.phase, this.restartSample)) {
+                  LoadingProgress().width(20).height(20).color(this.p.accent)
+                } else if (index < startupStep(this.phase, this.restartSample)) {
+                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(20).fontColor([this.p.accent])
+                } else {
+                  Stack() {
+                    Rect().width(8).height(8).radius(4).fill(this.p.border)
+                  }.width(20).height(20)
+                }
+                Text(label).fontSize(13).fontColor(index === startupStep(this.phase, this.restartSample) ?
+                  this.p.accent : this.p.muted)
+              }.layoutWeight(1)
+            }, (label: string) => label)
+          }.padding({ top: 18, bottom: 18, left: 8, right: 8 }).borderRadius(22).backgroundColor(this.p.surface)
+            .width('100%').constraintSize({ maxWidth: this.restartSample ? 208 : 360 }).margin({ top: 12 })
+          if (this.phase === 'disk' || this.phase === 'linux') {
+            Text('首次启动或更新后，准备环境可能需要一些时间。')
+              .fontSize(13).lineHeight(20).textAlign(TextAlign.Center).fontColor(this.p.muted)
+          } else if (this.phase === 'starting') {
+            Text('Linux 已就绪，可以先使用文件和终端。').fontSize(13).fontColor(this.p.muted)
+          } else if (this.loadingPage) {
+            Button('显示页面').fontSize(14).fontColor(this.p.accent).backgroundColor(Color.Transparent)
+              .onClick(() => { this.loadingPage = false; })
+          }
+        } else {
+          LoadingProgress().width(26).height(26).color(this.p.accent)
         }
       }
     }.width('100%').height('100%').padding(32).justifyContent(FlexAlign.Center).backgroundColor(this.p.background)
@@ -529,7 +589,9 @@ struct Index {
           if (e.request.isMainFrame() && e.request.getRequestUrl().startsWith(ORIGIN)) this.webError = true;
         })
         .onPageEnd((e) => {
-          if (!this.pageMs && e.url.startsWith(ORIGIN) && !e.url.includes('token=')) {
+          if (!e.url.startsWith(ORIGIN) || e.url.includes('token=')) return;
+          this.loadingPage = false;
+          if (!this.pageMs) {
             const end = elapsedMs();
             this.pageMs = end - this.milestone;
             this.totalMs = end - this.startedAt;
@@ -539,7 +601,7 @@ struct Index {
         .width('100%').height('100%')
         .visibility(this.tab === 0 && !this.lowSpace && !this.webError ? Visibility.Visible : Visibility.Hidden)
     }
-    if (this.tab === 0 && (!this.launch || this.webError || this.lowSpace)) {
+    if (this.tab === 0 && (!this.launch || this.loadingPage || this.webError || this.lowSpace)) {
       this.statusPane()
     }
   }
@@ -548,66 +610,86 @@ struct Index {
   settingsPanel() {
     SettingsPanel({
       trail: $trail, notices: this.notices, online: this.online && !this.lowSpace,
-      status: this.title(), phase: this.phase, info: this.info, resumeNote: this.resumeNote,
+      status: this.title(), healthy: this.phase === 'ready' && !this.webError && !this.lowSpace && !this.loadingPage,
+      phase: this.phase, info: this.info, resumeNote: this.resumeNote,
       canReload: !!this.launch && !this.lowSpace, canSleep: !!this.launch && !this.lowSpace && !this.busy && !this.webError,
       restartSample: this.restartSample, diskMs: this.diskMs, linuxMs: this.linuxMs,
       serviceMs: this.serviceMs, pageMs: this.pageMs, totalMs: this.totalMs,
-      done: () => { this.settings = false; }, reload: () => this.reload(), retry: () => this.retry(),
+      inset: this.bottomInset(), reload: () => this.reload(), retry: () => this.retry(),
       confirm: (restart: boolean) => this.confirm(restart), refresh: () => this.sessions.requestSystemInfo(),
       sleep: () => this.confirmSleep(), revoke: () => this.revoke()
     })
   }
 
+  private bottomInset(): number {
+    return this.keyboard ? 0 : 80;
+  }
+
+  private tabStyle(index: number): BottomTabBarStyle {
+    const item = DESTINATIONS[index];
+    const symbol: TabBarSymbol = {
+      normal: new SymbolGlyphModifier(item.icon).fontColor([this.p.secondary]),
+      selected: new SymbolGlyphModifier(item.selected).fontColor([this.p.accent])
+    };
+    return BottomTabBarStyle.of(symbol, item.title).labelStyle({
+      selectedColor: this.p.accent, unselectedColor: this.p.secondary
+    });
+  }
+
   @Builder
   mainView() {
-    Column() {
-      SessionHeader({
-        tab: this.tab, ready: this.online && !this.lowSpace && (this.tab !== 0 || (!!this.launch && !this.webError)),
-        status: this.online && !this.lowSpace && this.tab !== 0 ?
-          (this.tab === 2 ? this.terminalName : 'Alpine Linux') : this.title(),
-        hasTerminals: this.online && !this.lowSpace, unread: this.unread,
-        select: (tab: number) => this.select(tab), openSettings: () => this.openSettings(),
-        openTerminals: () => { this.drawer = true; }
-      }).enabled(!this.suspending)
-        .bindSheet($$this.settings, this.settingsPanel(), {
-          height: '90%', preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
-          width: this.wide ? 420 : '100%', backgroundColor: this.p.surface, showClose: false, dragBar: false,
-          onWillDismiss: (action: DismissSheetAction) => {
-            if (action.reason === DismissReason.PRESS_BACK && this.trail.length > 1) this.trail.pop();
-            else action.dismiss();
-          }
-        })
-      Stack() {
-        this.conversation()
-        if ((this.tab === 1 || this.tab === 2) && (!this.online || this.lowSpace)) {
+    Tabs({ barPosition: BarPosition.End, index: this.tab }) {
+      TabContent() {
+        Stack() { this.conversation() }
+          .width('100%').height('100%').padding({ bottom: this.bottomInset() })
+      }.tabBar(this.tabStyle(0))
+      TabContent() {
+        if (!this.online || this.lowSpace) {
           this.statusPane()
-        } else if (this.tab === 1) {
+        } else {
           WorkspacePane({
-            files: this.files, hint: this.fileHint, busy: this.busy, operation: this.operation,
-            progress: this.progress, wide: this.wide, refresh: () => this.listFiles(),
+            folder: $folder, query: $query, details: $fileDetails, hint: this.fileHint,
+            busy: this.busy, operation: this.operation, inset: this.bottomInset(),
+            progress: this.progress, wide: this.wide,
+            browse: (path: string, hidden: boolean) => this.listFiles(path, hidden),
             transfer: (name: string) => this.transfer(name), preview: (name: string) => this.preview(name)
           })
+        }
+      }.tabBar(this.tabStyle(1))
+      TabContent() {
+        if (!this.online || this.lowSpace) {
+          this.statusPane()
         } else if (this.tab === 2) {
-          TerminalPane({ sessions: this.sessions, terminalDrawer: $drawer, notify: (s: string) => this.toast(s) })
+          TerminalPane({ sessions: this.sessions, terminalDrawer: $drawer, name: this.terminalName,
+            unread: this.unread, inset: this.bottomInset(), notify: (s: string) => this.toast(s) })
         }
-        if (this.suspending) {
-          Column({ space: 16 }) {
-            Text('正在休眠 Linux').fontColor(this.p.foreground)
-            this.action('取消休眠', () => this.cancelSleep())
-          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
-            .backgroundColor(this.p.background).hitTestBehavior(HitTestMode.Block)
-        }
-      }.width('100%').layoutWeight(1)
+      }.tabBar(this.tabStyle(2))
+      TabContent() {
+        this.settingsPanel()
+      }.tabBar(this.tabStyle(3))
     }.width('100%').height('100%').backgroundColor(this.p.background)
+      .scrollable(false).animationDuration(0).attributeModifier(this.keyboard ? this.hiddenBar : this.bar)
+      .barHeight(this.keyboard || !FLOATING_TABS ? 0 : 56, true)
+      .onChange((index: number) => { this.tab = index; })
       .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.wide = Number(next.width) >= 600; })
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Bottom }) {
       Column().width('100%').height('100%').backgroundColor(this.p.background)
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
       this.mainView()
+      if (!FLOATING_TABS && !this.keyboard) {
+        CompactNavigation({ tab: $tab })
+      }
+      if (this.suspending) {
+        Column({ space: 16 }) {
+          Text('正在休眠 Linux').fontColor(this.p.foreground)
+          this.action('取消休眠', () => this.cancelSleep())
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+          .backgroundColor(this.p.background).hitTestBehavior(HitTestMode.Block)
+      }
     }.width('100%').height('100%')
   }
 }

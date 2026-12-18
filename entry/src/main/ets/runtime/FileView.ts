@@ -1,5 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-only
-export const WORKSPACE = '~/Documents/deepseek-harness/default-workspace';
+export const HOME = '/home/dsh';
+export const DOCUMENTS = HOME + '/Documents';
+export const WORKSPACE = DOCUMENTS + '/deepseek-harness/default-workspace';
+
+export interface FileEntry {
+  name: string;
+  kind: string;
+}
+
+export interface Place {
+  path: string;
+  title: string;
+}
+
+export const PLACES: Place[] = [
+  { path: WORKSPACE, title: '工作区' },
+  { path: HOME, title: '主目录' },
+  { path: DOCUMENTS, title: '文档' },
+  { path: '/', title: '根目录' }
+];
+
+export interface Folder {
+  path: string;
+  entries: FileEntry[];
+  writable: boolean;
+  hidden: boolean;
+  truncated: boolean;
+}
+
+export function emptyFolder(path: string = WORKSPACE, hidden: boolean = false): Folder {
+  return { path, entries: [], writable: false, hidden, truncated: false };
+}
+
+export function childPath(path: string, name: string): string {
+  return (path === '/' ? '' : path) + '/' + name;
+}
+
+export function parentPath(path: string): string {
+  return path.slice(0, path.lastIndexOf('/')) || '/';
+}
+
+export function breadcrumbs(path: string): Place[] {
+  const result: Place[] = [{ path: '/', title: '/' }];
+  let current = '/';
+  for (const part of path.split('/')) {
+    if (!part) continue;
+    current = childPath(current, part);
+    result.push({ path: current, title: current === WORKSPACE ? '工作区' : part });
+  }
+  return result;
+}
+
+export function entryType(item: FileEntry): string {
+  switch (item.kind) {
+    case 'folder': return '文件夹';
+    case 'link': return '符号链接';
+    case 'file': return fileType(item.name);
+    default: return '特殊文件';
+  }
+}
 
 export function fileType(name: string): string {
   const ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase();
@@ -14,14 +73,15 @@ export function fileType(name: string): string {
   return '文件';
 }
 
-export function visibleFiles(files: string[], query: string, order: string): string[] {
+export function visibleFiles(files: FileEntry[], query: string, order: string): FileEntry[] {
   const term = query.trim().toLowerCase();
-  return files.filter((name: string) => name.toLowerCase().includes(term)).sort((a: string, b: string) => {
+  return files.filter((item: FileEntry) => item.name.toLowerCase().includes(term)).sort((a: FileEntry, b: FileEntry) => {
+    if ((a.kind === 'folder') !== (b.kind === 'folder')) return a.kind === 'folder' ? -1 : 1;
     if (order === '类型') {
-      const type = fileType(a).localeCompare(fileType(b));
+      const type = entryType(a).localeCompare(entryType(b));
       if (type) return type;
     }
-    return order === '名称降序' ? b.localeCompare(a) : a.localeCompare(b);
+    return order === '名称降序' ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
   });
 }
 

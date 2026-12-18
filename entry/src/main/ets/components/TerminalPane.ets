@@ -14,8 +14,12 @@ interface TerminalListItem {
 
 @Component
 export struct TerminalPane {
+  @StorageLink('terminalFontSize') terminalSize: number = 14;
   @StorageLink('appPalette') palette: AppPalette = makePalette('blue', true);
   notify: (message: string) => void = () => {};
+  @Prop name: string;
+  @Prop unread: boolean;
+  @Prop inset: number;
   @Link terminalDrawer: boolean;
   @Require sessions: TerminalSessions;
   @State private shellOutput: TerminalLine = splitTerminalLine([]);
@@ -123,10 +127,7 @@ export struct TerminalPane {
         Blank()
         Button({ type: ButtonType.Normal }) {
           Row({ space: 4 }) {
-            Stack() {
-              Rect().width(12).height(1.5).fill(this.palette.accent)
-              Rect().width(1.5).height(12).fill(this.palette.accent)
-            }.width(16).height(20).accessibilityLevel('no')
+            SymbolGlyph($r('sys.symbol.plus')).fontSize(15).fontColor([this.palette.accent]).accessibilityLevel('no')
             Text('新建').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.accent)
           }.justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center)
         }.id('terminal-new').height(32).padding({ left: 10, right: 10, top: 0, bottom: 0 }).borderRadius(8)
@@ -157,11 +158,7 @@ export struct TerminalPane {
                     this.sessions.select(item.id); this.terminalDrawer = false;
                   })
                 Button({ type: ButtonType.Normal }) {
-                  Row({ space: 3 }) {
-                    ForEach([0, 1, 2], (_dot: number) => {
-                      Rect().width(3).height(3).radius(3).fill(this.palette.secondary)
-                    })
-                  }.justifyContent(FlexAlign.Center).alignItems(VerticalAlign.Center).accessibilityLevel('no')
+                  SymbolGlyph($r('sys.symbol.more')).fontSize(19).fontColor([this.palette.secondary])
                 }.id('terminal-actions-' + item.id).width(32).height(32).padding(0).borderRadius(8)
                   .responseRegion({ x: -4, y: -4, width: 40, height: 40 })
                   .backgroundColor(Color.Transparent).accessibilityText(item.name + '，更多操作').bindMenu([
@@ -205,19 +202,19 @@ export struct TerminalPane {
       Column() {
         Text() {
           this.terminalSpans(true)
-        }.id('uml-console').fontFamily('monospace').fontSize(14).lineHeight(21)
+        }.id('uml-console').fontFamily('monospace').fontSize(this.terminalSize).lineHeight(this.terminalSize * 1.5)
           .width('100%').fontColor(this.palette.foreground).copyOption(CopyOptions.LocalDevice)
           .height(this.shellOutput.hasHistory ? undefined : 0)
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Start }) {
           Text() {
             this.terminalSpans(false)
-          }.id('uml-prompt').fontFamily('monospace').fontSize(14).lineHeight(21)
+          }.id('uml-prompt').fontFamily('monospace').fontSize(this.terminalSize).lineHeight(this.terminalSize * 1.5)
             .fontColor(this.palette.foreground).constraintSize({ maxWidth: '100%' }).copyOption(CopyOptions.LocalDevice)
           Stack({ alignContent: Alignment.TopStart }) {
             TextArea({ text: this.command }).id('uml-command')
-              .width('100%').constraintSize({ minHeight: 21 }).maxLines(5)
+              .width('100%').constraintSize({ minHeight: this.terminalSize * 1.5 }).maxLines(5)
               .padding(0).borderRadius(0).backgroundColor(Color.Transparent)
-              .fontFamily('monospace').fontSize(14).lineHeight(21)
+              .fontFamily('monospace').fontSize(this.terminalSize).lineHeight(this.terminalSize * 1.5)
               .fontColor(this.palette.foreground).caretColor(this.palette.accent).accessibilityText('终端输入')
               .enterKeyType(EnterKeyType.Go).enabled(!this.terminalExited)
               .onEditChange((editing: boolean) => { this.editingLine = editing; })
@@ -227,7 +224,7 @@ export struct TerminalPane {
                 this.submit();
               })
             if (!this.command && !this.editingLine && !this.terminalExited) {
-              Rect().width(7).height(15).margin({ top: 3 }).fill(this.palette.accent)
+              Rect().width(this.terminalSize / 2).height(this.terminalSize).margin({ top: this.terminalSize / 4 }).fill(this.palette.accent)
                 .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
             }
           }.width(88).flexGrow(1)
@@ -260,14 +257,15 @@ export struct TerminalPane {
   @Builder
   terminalKeyFace(label: string) {
     Text(label).fontSize(12).maxLines(1).minFontSize(10).maxFontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette.secondary)
-      .width('100%').height(26).textAlign(TextAlign.Center).backgroundColor(this.palette.surface).borderRadius(6)
+      .width('100%').height(32).textAlign(TextAlign.Center).borderRadius(10)
+      .backgroundColor(label === '↵' || label === '到底' ? this.palette.selected : this.palette.surface)
   }
 
   @Builder
   terminalKey(label: string, id: string, action: () => void) {
     Button({ type: ButtonType.Normal }) {
       this.terminalKeyFace(label)
-    }.id(id).height(36).layoutWeight(label === 'Ctrl+C' ? 1.35 : 1).constraintSize({ maxWidth: 56 })
+    }.id(id).height(44).layoutWeight(label === 'Ctrl+C' ? 1.35 : 1).constraintSize({ maxWidth: 56 })
       .padding({ left: 2, right: 2 }).backgroundColor(Color.Transparent)
       .focusOnTouch(false).accessibilityText(label === '↵' ? '回车' : label).onClick(action)
   }
@@ -277,7 +275,7 @@ export struct TerminalPane {
     Row() {
       Button({ type: ButtonType.Normal }) {
         this.terminalKeyFace('Ctrl')
-      }.id('uml-control-keys').height(36).layoutWeight(1).constraintSize({ maxWidth: 52 })
+      }.id('uml-control-keys').height(44).layoutWeight(1).constraintSize({ maxWidth: 52 })
         .padding({ left: 2, right: 2 }).backgroundColor(Color.Transparent).focusOnTouch(false).bindMenu([
           { value: 'Ctrl+A', action: () => this.submit('\x01') },
           { value: 'Ctrl+D', action: () => this.submit('\x04') },
@@ -303,6 +301,25 @@ export struct TerminalPane {
 
   build() {
     Column() {
+      Row({ space: 10 }) {
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 7 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_stack')).fontSize(18).fontColor([this.palette.accent])
+            Text(this.name || '终端').fontWeight(FontWeight.Medium).fontSize(16).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 160 })
+              .fontColor(this.palette.foreground)
+            if (this.unread) { Rect().width(7).height(7).radius(4).fill(this.palette.accent) }
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([this.palette.muted])
+          }
+        }.height(40).padding({ left: 14, right: 14 }).backgroundColor(this.palette.surface)
+          .accessibilityText('切换终端会话，' + this.name)
+          .onClick(() => { this.terminalDrawer = true; })
+        Blank()
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([this.palette.accent])
+        }.width(40).height(40).backgroundColor(this.palette.surface).accessibilityText('新建终端')
+          .enabled(!this.opening && this.terminalItems.length < 8).onClick(() => this.sessions.create())
+      }.width('100%').height(56).padding({ left: 16, right: 16 })
       if (!this.currentTerminal && this.opening) {
         Column({ space: 12 }) {
           LoadingProgress().width(22).height(22).color(this.palette.accent)
@@ -327,9 +344,10 @@ export struct TerminalPane {
         }
       }
     }.width('100%').height('100%').backgroundColor(this.palette.background)
+      .padding({ bottom: this.inset })
       .bindSheet($$this.terminalDrawer, this.terminalSessionsPanel(), {
-        preferType: SheetType.BOTTOM, width: '100%', height: '55%',
-        backgroundColor: this.palette.surface, showClose: false, dragBar: false,
+        preferType: SheetType.BOTTOM, width: '100%', height: '65%',
+        backgroundColor: this.palette.surface, showClose: false, dragBar: true,
         onDisappear: () => { this.renameTerminal = ''; this.renameValue = ''; }
       })
   }

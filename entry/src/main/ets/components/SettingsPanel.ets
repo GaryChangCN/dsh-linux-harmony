@@ -9,11 +9,14 @@ import { PrivacyContent } from './PrivacyContent';
 @Component
 export struct SettingsPanel {
   @StorageLink('appPalette') p: AppPalette = makePalette('blue', true);
+  @StorageLink('appearanceMode') mode: string = 'system';
+  @StorageLink('terminalFontSize') terminalSize: number = 14;
   @StorageLink('dshMemory') memory: number = 1536;
   @StorageLink('dshCpus') cpus: number = 0;
   @StorageLink('linuxBackgroundNotice') notice: string = '切到后台后，任务可能被系统暂停。';
   @Link @Watch('resetScroll') trail: string[];
   @Prop status: string;
+  @Prop healthy: boolean;
   @Prop online: boolean;
   @Prop phase: string;
   @Prop canSleep: boolean;
@@ -27,7 +30,7 @@ export struct SettingsPanel {
   @Prop pageMs: number;
   @Prop totalMs: number;
   @Prop notices: string[];
-  done: () => void = () => {};
+  @Prop inset: number;
   reload: () => void = () => {};
   retry: () => void = () => {};
   confirm: (restart: boolean) => void = () => {};
@@ -118,20 +121,61 @@ export struct SettingsPanel {
   }
 
   @Builder
+  preference(label: string, icon: Resource, color: string, value: string = '') {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 9 }) {
+        Stack() {
+          SymbolGlyph(icon).fontSize(19).fontColor([Color.White])
+        }.width(32).height(32).backgroundColor(color).borderRadius(16).accessibilityLevel('no')
+        Text(label).fontSize(16).fontColor(this.p.foreground).layoutWeight(1).minFontSize(14).maxFontSize(16).maxLines(1)
+        if (value) {
+          Text(value).fontSize(13).fontColor(this.p.muted).maxLines(1).constraintSize({ maxWidth: '40%' })
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
+      }.width('100%').padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    }.width('100%').padding(0).borderRadius(0).backgroundColor(this.p.surface).onClick(() => this.open(label))
+  }
+
+  @Builder
+  separator() {
+    Divider().color(this.p.border).strokeWidth(0.5).margin({ left: 57, right: 16 })
+  }
+
+  @Builder
   overview() {
-    this.section('App 设置')
-    this.row('外观设置', '跟随系统、浅色、深色与配色')
-    this.section('运行与交互')
-    this.row('DSH 服务', this.status + ' · 页面连接与服务管理')
-    this.row('后台与休眠', '暂停 Linux 并保留当前会话')
-    this.row('终端', '会话管理、输入与快捷键')
-    this.section('系统')
-    this.row('性能与资源', this.info ? this.info.distribution + ' · ' + this.info.cpus + ' 核 · ' +
-      Math.round(this.info.memoryBytes / 1048576) + ' MiB' : 'CPU、内存与存储空间')
-    this.row('启动耗时', this.totalMs ? (this.restartSample ? '重启服务' : '本次启动') + ' · ' +
-      this.totalMs + ' ms' : 'Linux、服务与页面加载')
-    this.section('关于')
-    this.row('关于 DSH Linux', '版本、隐私说明与开源许可')
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 14 }) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.square_stack_3d_fill')).fontSize(29).fontColor([this.p.accent])
+        }.width(52).height(52).borderRadius(26).backgroundColor(this.p.selected).accessibilityLevel('no')
+        Column({ space: 6 }) {
+          Text('DSH 服务').fontSize(19).fontWeight(FontWeight.Medium).fontColor(this.p.foreground)
+          Row({ space: 6 }) {
+            Rect().width(8).height(8).radius(4).fill(this.healthy ? '#27B573' : this.p.muted)
+            Text(this.status).fontSize(14).fontColor(this.p.secondary).maxLines(2).layoutWeight(1)
+          }.width('100%')
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
+      }.width('100%').padding({ left: 16, right: 16, top: 18, bottom: 18 })
+    }.width('100%').padding(0).borderRadius(22).backgroundColor(this.p.surface).onClick(() => this.open('DSH 服务'))
+    Column() {
+      this.preference('外观设置', $r('sys.symbol.paintpalette_fill'), '#E85771',
+        this.mode === 'system' ? '跟随系统' : (this.mode === 'dark' ? '深色' : '浅色'))
+      this.separator()
+      this.preference('终端', $r('sys.symbol.code'), '#475565', this.terminalSize + ' fp')
+    }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
+    Column() {
+      this.preference('后台与休眠', $r('sys.symbol.moon_fill'), '#7562DB')
+      this.separator()
+      this.preference('性能与资源', $r('sys.symbol.square_stack_3d_fill'), '#14996D',
+        this.info && this.online ? this.info.cpus + ' 核 · ' + (this.info.memoryBytes / 1073741824).toFixed(1) + ' GiB' : '')
+      this.separator()
+      this.preference('启动耗时', $r('sys.symbol.timer'), '#ED821D', this.totalMs ? this.totalMs + ' ms' : '')
+    }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
+    Column() {
+      this.preference('关于 DSH Linux', $r('sys.symbol.info_circle'), '#2876EF', this.version)
+    }.width('100%').borderRadius(22).clip(true)
   }
 
   @Builder
@@ -167,7 +211,7 @@ export struct SettingsPanel {
         Progress({ value: this.info.usedBytes, total: this.info.totalBytes })
           .width('100%').color(this.p.accent).backgroundColor(this.p.border)
         this.item('可用磁盘', (this.info.freeBytes / 1073741824).toFixed(2) + ' GiB')
-      }.padding(16).borderRadius(12).backgroundColor(this.p.raised)
+      }.padding(16).borderRadius(20).backgroundColor(this.p.raised)
     } else {
       this.note(this.online ? '正在读取系统信息…' : 'Linux 就绪后可查看当前用量。')
     }
@@ -216,6 +260,18 @@ export struct SettingsPanel {
       if (!this.canSleep) { this.note('请等待服务和页面可用，并完成文件传输。') }
       if (this.resumeNote) { this.note(this.resumeNote) }
     } else if (this.current() === '终端') {
+      this.section('终端字号')
+      Text('dsh@alpine:~ $ ls\nDocuments  Downloads')
+        .fontFamily('monospace').fontSize(this.terminalSize).lineHeight(this.terminalSize * 1.5)
+        .fontColor(this.p.foreground).width('100%').padding(16).borderRadius(18).backgroundColor(this.p.canvas)
+      Row({ space: 8 }) {
+        ForEach([12, 14, 16, 18], (size: number) => {
+          Button(size + ' fp').height(42).layoutWeight(1).fontSize(14)
+            .backgroundColor(this.terminalSize === size ? this.p.selected : this.p.raised)
+            .fontColor(this.terminalSize === size ? this.p.selectedText : this.p.secondary)
+            .accessibilitySelected(this.terminalSize === size).onClick(() => { this.terminalSize = size; })
+        })
+      }.width('100%')
       this.section('会话')
       this.note('在终端左上角打开会话列表。最多同时运行 8 个终端，点会话右侧的更多按钮可重命名或关闭。')
       this.section('输入')
@@ -250,33 +306,28 @@ export struct SettingsPanel {
   build() {
     Column() {
       Row({ space: 10 }) {
-        if (this.trail.length === 1) {
-          Image($r('app.media.mark')).width(26).height(26).fillColor(this.p.accent)
-        } else {
+        if (this.trail.length > 1) {
           Button({ type: ButtonType.Normal }) {
             SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.p.secondary])
-          }.width(38).height(38).padding(0).borderRadius(10).backgroundColor(this.p.raised)
+          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor(this.p.raised)
             .accessibilityText('返回上一级').onClick(() => { this.trail.pop(); })
         }
         Text(this.current()).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+          .fontSize(this.trail.length === 1 ? 26 : 20).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
         if (this.current() === '性能与资源' && this.online) {
           Button('刷新').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.p.accent).onClick(this.refresh)
         }
-        Button('完成').fontSize(14).padding(8).backgroundColor(Color.Transparent).fontColor(this.p.secondary)
-          .onClick(this.done)
-      }.width('100%').padding({ left: 16, right: 12, top: 10, bottom: 10 })
-      Divider().color(this.p.border)
+      }.width('100%').height(58).padding({ left: 16, right: 12 })
       if (this.trail.length === 1) {
         Scroll(this.home) {
-          Column({ space: 8 }) { this.overview() }
-            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 6, bottom: 24 })
+          Column({ space: 16 }) { this.overview() }
+            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 6, bottom: this.inset + 16 })
         }.layoutWeight(1).width('100%').align(Alignment.TopStart)
           .onAppear(() => this.home.scrollTo({ xOffset: 0, yOffset: this.homeY, animation: false }))
       } else {
         Scroll(this.detail) {
           Column({ space: 12 }) { this.details() }
-            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 14, bottom: 32 })
+            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 14, bottom: this.inset + 16 })
         }.layoutWeight(1).width('100%').align(Alignment.TopStart)
       }
     }.width('100%').height('100%')
