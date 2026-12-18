@@ -26,6 +26,25 @@ class Checkpoint(unittest.TestCase):
         self.saved = self.image/'saved'
         self.saved.touch()
         (self.image/'proof').write_bytes(b'a'*64)
+        (self.image/'boot').write_bytes(b'previous')
+        self.boot.boot_digest = lambda: b'current'
+
+    def test_same_guest_boot(self):
+        (self.image/'boot').write_bytes(b'current')
+        with patch.object(self.boot, 'invoke') as tool:
+            self.assertFalse(self.boot.probe('small', []))
+            tool.assert_not_called()
+        self.assertTrue(self.saved.exists())
+
+    def test_web_requires_complete_verified_restore(self):
+        spec = importlib.util.spec_from_file_location('bridge', Path(__file__).parent/'checkpoint/bridge.py')
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        records = ['web', 'restore 0', 'proof 1', 'http 401', 'done']
+        self.assertTrue(bridge.verified(records))
+        for index in range(len(records)):
+            self.assertFalse(bridge.verified(records[:index] + records[index+1:]))
+        self.assertFalse(bridge.verified(['web', 'restore 0', 'proof 1', 'http 200', 'done']))
 
     def restore(self, tool_ok, expected, proof=None):
         def invoke(directory, action, *args):

@@ -16,6 +16,11 @@ def state():
     return [line.partition(' ')[2] for line in status.read_text().splitlines()] if status.exists() else []
 
 
+def verified(records):
+    return (records.count('web') == 1 and 'restore 0' in records and
+            records[-3:] == ['proof 1', 'http 401', 'done'])
+
+
 def main():
     until = time.monotonic() + 160
     while not endpoint.parent.exists():
@@ -49,7 +54,7 @@ def main():
                     if 'done' in records:
                         break
                     time.sleep(.1)
-                if 'http 401' not in records or records.count('proof 1') != 2:
+                if not verified(records):
                     return 1
                 sys.stdout.buffer.write(data)
                 sys.stdout.buffer.flush()

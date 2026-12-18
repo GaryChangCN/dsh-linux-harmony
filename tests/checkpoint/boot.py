@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """One-shot checkpoint test on a dedicated, empty guest disk. No user input."""
+import hashlib
 import http.client
 import os
 from pathlib import Path
@@ -34,6 +35,8 @@ def invoke(directory, action, *args):
     if status:
         # Only source file/line identifiers leave the root-only directory.
         text = log.read_text(errors='ignore') if log.exists() else ''
+        for number in re.findall(r'delivering signal (\d+) si_code=', text)[-1:]:
+            record('signal', int(number))
         for point in dict.fromkeys(re.findall(r'Error \(([\w/.-]+\.c:\d+)\)', text)):
             record('location', point)
         for needle in ['Permission denied', 'Operation not permitted', 'not supported',
@@ -60,6 +63,10 @@ def wait_for(path, proc=None, timeout=30):
     return False
 
 
+def boot_digest():
+    return hashlib.sha256(Path('/proc/sys/kernel/random/boot_id').read_bytes()).digest()
+
+
 def probe(name, command):
     record(name)
     image = base / name
@@ -81,7 +88,10 @@ def probe(name, command):
                     return False
                 with open(os.open(home / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
                     proof = src.read(65)
-                assert re.fullmatch(rb'[0-9a-f]{64}', proof)
+                if not re.fullmatch(rb'[0-9a-f]{64}', proof):
+                    return False
+                (image / 'boot').write_bytes(boot_digest())
+                record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
                 (image / 'proof').write_bytes(proof)
                 record('prepared')
                 if not invoke(image, 'dump', '-t', str(child.pid), *options):
@@ -98,6 +108,9 @@ def probe(name, command):
     if not (image / 'saved').is_file() or (image / 'consumed').exists():
         record('no image')
         return False
+    if (image / 'boot').read_bytes() == boot_digest():
+        record('same boot')
+        return False
     if os.path.lexists(home / 'after') or gate.exists():
         record('stale proof')
         return False
@@ -106,14 +119,16 @@ def probe(name, command):
     if not invoke(image, 'restore', '-d', *options):
         return False
     gate.touch()
-    if not wait_for(home / 'after'):
-        return False
+    try:
+        if not wait_for(home / 'after'):
+            return False
+    finally:
+        gate.unlink(missing_ok=True)
     # A restarted program would generate a different random value. The first
     # digest is also retained independently on the root-only side below.
     with open(os.open(home / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
         ok = src.read(65) == (image / 'proof').read_bytes()
     record('proof', int(ok))
-    gate.unlink(missing_ok=True)
     if ok and name == 'web':
         for _ in range(100):
             try:
@@ -155,24 +170,15 @@ def run():
         return
     record('loader ok')
     # Keep restored PIDs separate from early init and the console.
-    if not (base / 'small').exists():
+    if not (base / 'web').exists():
         try:
             Path('/proc/sys/kernel/ns_last_pid').write_text('3000')
         except OSError as err:
             record('pid allocation', err.errno)
-    fixture = """import os,time,hashlib
-key=os.urandom(32)
-def prove(file):
-    with open(file,'w') as out: out.write(hashlib.sha256(key).hexdigest())
-prove('before')
-while not os.path.exists('/run/checkpoint-release'): time.sleep(.1)
-prove('after')
-"""
-    if probe('small', ['/usr/bin/python3', '-I', '-S', '-c', fixture]):
-        probe('web', ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
-                      '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
-                      'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
-                      '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'])
+    probe('web', ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
+                  '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
+                  'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
+                  '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'])
     os.sync()
     record('done')
 
