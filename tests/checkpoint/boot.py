@@ -12,7 +12,6 @@ base = Path('/var/lib/dsh-checkpoint')
 result = Path('/run/checkpoint-status')
 gate = Path('/run/checkpoint-release')
 tool = '/opt/checkpoint/criu'
-user = pwd.getpwnam('nobody')
 started = time.monotonic()
 
 
@@ -60,6 +59,7 @@ def probe(name, command):
     home = Path('/var/lib') / ('fixture-' + name)
     options = ['--shell-job', '--file-locks']
     if not image.exists():
+        user = pwd.getpwnam('dsh')
         image.mkdir(mode=0o700)
         home.mkdir(mode=0o700)
         os.chown(home, user.pw_uid, user.pw_gid)
@@ -106,8 +106,8 @@ def probe(name, command):
     if ok and name == 'web':
         for _ in range(100):
             try:
-                client = http.client.HTTPConnection('127.0.0.1', 8181, timeout=3)
-                client.request('GET', '/')
+                client = http.client.HTTPConnection('10.0.2.15', 8080, timeout=3)
+                client.request('GET', '/', headers={'Host': '127.0.0.1:8080'})
                 response = client.getresponse()
                 record('http', response.status)
                 client.close()
@@ -127,6 +127,12 @@ def run():
     if base.is_symlink() or base.stat().st_uid or base.stat().st_mode & 0o077:
         return
     os.chdir(base)
+    if not Path('/sys/fs/cgroup/cgroup.controllers').exists():
+        sp.run(['mount', '-t', 'cgroup2', 'none', '/sys/fs/cgroup'], timeout=8)
+    user = pwd.getpwnam('dsh')
+    route = Path('/run/checkpoint-web')
+    route.mkdir(mode=0o700)
+    os.chown(route, user.pw_uid, user.pw_gid)
     record('begin')
     if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
         record('loader failed')
@@ -149,8 +155,8 @@ prove('after')
     if probe('small', ['/usr/bin/python3', '-I', '-S', '-c', fixture]):
         probe('web', ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
                       '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
-                      'web', '--no-open', '--host', '127.0.0.1', '--port', '8181',
-                      '--public-url', 'http://127.0.0.1:8181', '--trusted-host', '127.0.0.1:8181'])
+                      'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
+                      '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'])
     os.sync()
     record('done')
 

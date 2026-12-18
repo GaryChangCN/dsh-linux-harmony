@@ -123,7 +123,7 @@ jobs:
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
       - name: Identify the disposable disk
         if: inputs.checkpoint && inputs.component == 'alpine'
-        run: sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test"
+        run: sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test" "$RUNNER_TEMP/image/pack/checkpoint-web"
       - name: Seal image and signed-page inputs
         if: inputs.component == 'alpine' || inputs.component == 'all'
         run: bash scripts/seal.sh alpine -C "$RUNNER_TEMP/image" alpine.erofs pack

@@ -1,0 +1,64 @@
+#!/usr/bin/python3 -ISB
+# SPDX-License-Identifier: GPL-2.0-only
+"""Unprivileged one-use relay for the experimental Web fixture."""
+import os
+from pathlib import Path
+import re
+import socket
+import sys
+import time
+
+status = Path('/run/checkpoint-status')
+endpoint = Path('/run/checkpoint-web/broker')
+
+
+def state():
+    return [line.partition(' ')[2] for line in status.read_text().splitlines()] if status.exists() else []
+
+
+def main():
+    until = time.monotonic() + 160
+    while not endpoint.parent.exists():
+        if time.monotonic() >= until:
+            return 1
+        time.sleep(.1)
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(endpoint))
+        server.listen(1)
+        server.settimeout(.25)
+        while time.monotonic() < until:
+            try:
+                peer, _ = server.accept()
+            except socket.timeout:
+                records = state()
+                if 'done' in records and 'http 401' not in records:
+                    return 1
+                continue
+            with peer:
+                peer.settimeout(10)
+                data = bytearray()
+                while b'\n' not in data and len(data) < 512:
+                    buf = peer.recv(512)
+                    if not buf:
+                        return 1
+                    data.extend(buf)
+                if not re.fullmatch(rb'http://127\.0\.0\.1:8080/\?token=[\w-]+\n', data):
+                    return 1
+                for _ in range(100):
+                    records = state()
+                    if 'done' in records:
+                        break
+                    time.sleep(.1)
+                if 'http 401' not in records or records.count('proof 1') != 2:
+                    return 1
+                sys.stdout.buffer.write(data)
+                sys.stdout.buffer.flush()
+                peer.settimeout(None)
+                peer.recv(1)
+                return 1
+    return 1
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    raise SystemExit(main())

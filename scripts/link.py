@@ -59,6 +59,7 @@ def link(sdk, alpine, output, wide=True):
         archive.writestr('format', 'dsh-alpine-aot-v1')
         archive.writestr(MANIFEST, json.dumps(dict(size=size,allocated=size,sha256=sha,
                                                     checkpointTest=(pack/'checkpoint-test').is_file(),
+                                                    checkpointWeb=(pack/'checkpoint-web').is_file(),
                                                     aot=inputs, compressedSha256=stored_sha, compressed=compressed.stat().st_size)))
         archive.write(compressed, DISK)
         for path in LIBRARIES:

@@ -21,8 +21,8 @@ docker run --rm -v "$testroot:/target" debian:trixie-slim sh -ec '
   for f in /usr/share/doc/*/copyright; do cp -L "$f" "notices/$(basename "$(dirname "$f")")"; done
 '
 install -m644 tests/checkpoint/{boot.py,barrier.cjs} "$testroot"
-# No normal Web service or user profile on this test disk. The unprivileged
-# serial console remains available for reading aggregate test results.
-sed -i 's!^    export HS_DSH_LAUNCHER=.*!    export HS_DSH_LAUNCHER=/bin/false!' "$root/usr/local/bin/dsh-console"
+install -m755 tests/checkpoint/bridge.py "$testroot"
+# Expose only the successfully restored test process to the regular broker.
+sed -i 's!^    export HS_DSH_LAUNCHER=.*!    export HS_DSH_LAUNCHER=/opt/checkpoint/bridge.py!' "$root/usr/local/bin/dsh-console"
 sed -i '/^exec .*busybox init/i /usr/bin/python3 -I -S -B /opt/checkpoint/boot.py </dev/null >/dev/null 2>\&1 \&' "$root/sbin/init"
 grep -q 'checkpoint/boot.py' "$root/sbin/init"

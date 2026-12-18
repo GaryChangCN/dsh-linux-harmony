@@ -13,6 +13,7 @@ PersistentStorage.persistProp<string>('desktopPreparation', '');
 
 interface ImageManifest {
   checkpointTest?: boolean;
+  checkpointWeb?: boolean;
   sha256?: string;
   size: number;
   allocated: number;
@@ -35,7 +36,8 @@ async function prepare(context: common.Context, selected: string, explicit: bool
   const bytes = await manager.getRawFileContent(directory + '/manifest.json');
   const manifest = JSON.parse(util.TextDecoder.create('UTF-8').decodeToString(bytes)) as ImageManifest;
   const resource = directory + '/' + immutableResource;
-  const image = manifest.checkpointTest ? 'harmosail-vm-dsh-checkpoint-v2.erofs' : diskName;
+  const image = manifest.checkpointWeb ? 'harmosail-vm-dsh-checkpoint-web.erofs' :
+    manifest.checkpointTest ? 'harmosail-vm-dsh-checkpoint-v2.erofs' : diskName;
   const final = context.filesDir + '/' + image;
   let needsUpdate = !fileIo.accessSync(final);
   const stamp = final + '.sha256';
