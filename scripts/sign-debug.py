@@ -49,15 +49,21 @@ def verify_inputs(hap, profile, cert, target):
     required = ''.join(info['bundle-info']['development-certificate'].split())
     if not required or required not in ''.join(cert.read_text().split()):
         raise ValueError('Profile and certificate do not match.')
+    api = app['minAPIVersion'] % 1000
     if target is None:
         devices = info['debug-info']['device-ids']
         if len(devices) != 1 or not devices[0]:
             raise ValueError('Offline signing requires a single-device debug Profile.')
-        return app['minAPIVersion'] % 1000
+        return api
     output = checked('hdc', '-t', target, 'shell', 'bm', 'get', '-u').decode().split()
     if not output or output[-1] not in info['debug-info']['device-ids']:
         raise ValueError('The connected device is not registered in the debug Profile.')
-    return app['minAPIVersion'] % 1000
+    level = checked('hdc', '-t', target, 'shell', 'param', 'get', 'const.ohos.apiversion').strip()
+    if not level.isdigit():
+        raise ValueError('Cannot read the connected device API level.')
+    if int(level) < api:
+        raise ValueError(f'HAP requires API {api}, connected device has API {int(level)}.')
+    return api
 
 
 def sign(args):

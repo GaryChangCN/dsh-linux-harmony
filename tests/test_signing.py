@@ -23,7 +23,8 @@ class DebugSigning(unittest.TestCase):
         self.cert.write_text('test-cert')
         with ZipFile(self.hap, 'w') as archive:
             archive.writestr('module.json', json.dumps({'app': {
-                'bundleName': signing.BUNDLE, 'debug': True, 'minAPIVersion': 260000026}}))
+                'bundleName': signing.BUNDLE, 'debug': True,
+                'minAPIVersion': 60101024, 'targetAPIVersion': 260000026}}))
             for name in [signing.DISK, *signing.LIBRARIES]:
                 archive.writestr(name, b'data')
         self.hap.with_suffix('.hap.sha256').write_text(hashlib.sha256(self.hap.read_bytes()).hexdigest())
@@ -31,19 +32,27 @@ class DebugSigning(unittest.TestCase):
                         'bundle-info': {'bundle-name': signing.BUNDLE, 'development-certificate': 'test-cert'},
                         'debug-info': {'device-ids': ['test-phone']}}
 
-    def verify(self, target='usb'):
-        with patch.object(signing, 'checked', side_effect=[json.dumps(self.profile), b'udid: test-phone']), \
+    def verify(self, target='usb', level=b'24 \n'):
+        replies = [json.dumps(self.profile)]
+        if target is not None:
+            replies.extend([b'udid: test-phone', level])
+        with patch.object(signing, 'checked', side_effect=replies), \
                 patch.object(signing.time, 'time', return_value=75):
             return signing.verify_inputs(self.hap, self.hap.parent/'debug.p7b', self.cert, target)
 
     def test_offline_single_device_only(self):
-        self.assertEqual(self.verify(None), 26)
+        self.assertEqual(self.verify(None), 24)
         self.profile['debug-info']['device-ids'].append('second-phone')
         with self.assertRaisesRegex(ValueError, 'single-device'):
             self.verify(None)
 
     def test_supported_api(self):
-        self.assertEqual(self.verify(), 26)
+        self.assertEqual(self.verify(), 24)
+        self.assertEqual(self.verify(level=b'26'), 24)
+        with self.assertRaisesRegex(ValueError, 'requires API 24'):
+            self.verify(level=b'23')
+        with self.assertRaisesRegex(ValueError, 'Cannot read'):
+            self.verify(level=b'')
 
     def test_reject_invalid_profile(self):
         for obj, field, value in [

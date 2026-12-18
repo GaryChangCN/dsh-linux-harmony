@@ -2,6 +2,8 @@
 
 本机需要 Python 3.12 以上、Git、GitHub CLI、OpenSSL 3、zstd、pkg-config、Clang 和 HarmonyOS 26 工具链。设置 `DEVECO_SDK_HOME`，将 ohpm 和 hvigorw 加入 PATH。初始化 `git submodule update --init`。构建脚本在工程根目录执行。
 
+编译目标为 API 26，最低运行版本为 HarmonyOS 6.1.1（API 24）。连接设备签名时，脚本会在传输 HAP 前核对手机的 API 级别和包内最低版本。离线签名无法核对手机版本。
+
 ## ARM64 构建
 
 在自己的仓库中配置 RSA 接收证书。私钥留在本机，公开证书的 DER Base64 放在 Actions 变量 `HARMOSAIL_BUILD_RECIPIENT`。工件接收密钥和鸿蒙应用签名密钥分开管理。已有密钥时不要覆盖。
