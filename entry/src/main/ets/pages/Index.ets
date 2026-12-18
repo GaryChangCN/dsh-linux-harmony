@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink } from '../runtime/BrowserLinks';
+import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
@@ -31,6 +32,10 @@ struct Index {
   @StorageLink('dshMemory') memory: number = 1536;
   @StorageLink('dshCpus') cpus: number = 0;
   @StorageLink('linuxBackgroundNotice') notice: string = '切到后台后，任务可能被系统暂停。';
+  @StorageLink('linuxResumedAt') @Watch('verifyWake') resumedAt: number = 0;
+  @State suspending: boolean = false;
+  @State resumeNote: string = '';
+  private sleepRequest: SleepRequest = new SleepRequest();
   @State tab: number = 0;
   @State phase: string = 'disk';
   @State detail: string = '';
@@ -120,12 +125,14 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.cancelSleep();
     this.ticket++;
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
   }
 
   onBackPress(): boolean {
+    if (this.suspending) { this.cancelSleep(); return true; }
     if (this.sheet) { this.sheet = ''; return true; }
     if (this.tab !== 0) { this.tab = 0; return true; }
     try {
@@ -139,6 +146,7 @@ struct Index {
 
   private async boot(): Promise<void> {
     const t = ++this.ticket;
+    this.resumeNote = '';
     this.phase = 'disk';
     this.detail = '';
     this.diskMs = this.linuxMs = this.serviceMs = this.pageMs = 0;
@@ -196,6 +204,7 @@ struct Index {
   private failure(message: string): void {
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
+    this.cancelSleep();
     this.online = false;
     this.lowSpace = false;
     this.launch = '';
@@ -208,6 +217,7 @@ struct Index {
       this.failure('Alpine Linux 已退出，请重新启动。');
       return;
     }
+    if (this.suspending) this.checkSleep();
     this.lowSpace = guest.terminalSpacePaused();
     if (this.lowSpace) { this.deadline = elapsedMs() + 180000; return; }
     // The Alpine console starts the broker directly. No prompt matching or
@@ -258,6 +268,8 @@ struct Index {
 
   private serviceChanged(event: BrokerEvent): void {
     this.phase = event.phase ?? 'failed';
+    this.resumeNote = '';
+    this.cancelSleep();
     if (this.phase === 'starting') {
       this.pageMs = this.serviceMs = 0;
     } else if (this.phase === 'ready') {
@@ -364,6 +376,68 @@ struct Index {
   private submit(): void {
     if (this.sessions.send(this.input + '\r')) this.draft('');
     else this.toast('终端还未就绪，或输入内容过长');
+  }
+
+  private confirmSleep(): void {
+    this.getUIContext().showAlertDialog({
+      title: '休眠 Linux 并返回桌面？',
+      message: '对话和终端任务将暂停，网络连接可能超时。重新打开可从内存恢复，系统回收进程后需要重新启动。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '休眠', action: () => {
+        if (this.suspending || this.busy || !this.launch || this.phase !== 'ready' ||
+          guest.terminalSleeping() || !guest.terminalSetBackground(true)) {
+          this.toast('当前无法休眠');
+          return;
+        }
+        this.sleepRequest.begin(elapsedMs());
+        this.suspending = true;
+        this.resumeNote = '';
+      } }
+    });
+  }
+
+  private cancelSleep(): void {
+    if (!this.suspending) return;
+    this.sleepRequest.cancel();
+    this.suspending = false;
+    guest.terminalSetBackground(false);
+  }
+
+  private checkSleep(): void {
+    const state = this.sleepRequest.check(elapsedMs(), guest.terminalSleepState());
+    if (state === 'cancel') {
+      this.cancelSleep();
+      this.toast('休眠未完成，已取消');
+    } else if (state === 'sleeping') {
+      this.suspending = false;
+      this.tab = 0;
+      if (AppStorage.get<boolean>('umlForeground') === false) return;
+      this.context().moveAbilityToBackground().catch(() => {
+        guest.terminalSetBackground(false);
+        this.toast('无法返回桌面，已唤醒 Linux');
+      });
+    }
+  }
+
+  private async verifyWake(): Promise<void> {
+    const start = this.resumedAt;
+    const ticket = this.ticket;
+    this.cancelSleep();
+    if (!this.launch || !start) return;
+    this.resumeNote = '已唤醒 Linux，正在检查 DSH';
+    const script = resumeProbe(start);
+    while (elapsedMs() - start < 6000) {
+      let result = '-1';
+      try { result = await this.web.runJavaScript(script); } catch (_) {}
+      if (ticket !== this.ticket || this.resumedAt !== start || !this.launch || this.suspending) return;
+      if (result === '1') {
+        this.resumeNote = '从内存恢复至 DSH 首页响应 ' + (elapsedMs() - start) + ' ms';
+        return;
+      }
+      if (result !== '0') break;
+      await new Promise<void>((resolve) => { setTimeout(resolve, 40); });
+    }
+    this.resumeNote = '未确认 DSH 首页响应，如页面异常请重新连接页面。';
   }
 
   private restartService(): void {
@@ -604,7 +678,7 @@ struct Index {
           if (this.launch && !this.lowSpace) {
             Row({ space: 8 }) {
               this.action('重新连接页面', () => this.reload())
-              Text('保留服务进程').fontSize(12).fontColor(this.p.muted)
+              this.action('休眠 Linux', () => this.confirmSleep(), false, !this.busy && !this.webError)
             }.width('100%')
           }
           if (this.info) {
@@ -623,6 +697,7 @@ struct Index {
             (this.pageMs ? ' · 页面加载 ' + this.pageMs + ' ms' : '') +
             (this.totalMs ? ' · 合计 ' + this.totalMs + ' ms' : ''))
         }
+        if (this.resumeNote) { this.note(this.resumeNote) }
         this.note(this.notice)
         Text('下次启动 Alpine Linux 时生效').fontColor(this.p.foreground).fontWeight(FontWeight.Medium).fontSize(16)
         Row({ space: 6 }) {
@@ -704,8 +779,15 @@ struct Index {
           this.options()
         }
         if (this.sheet) { this.information() }
+        if (this.suspending) {
+          Column({ space: 16 }) {
+            Text('正在休眠 Linux').fontColor(this.p.foreground)
+            this.action('取消休眠', () => this.cancelSleep())
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+            .backgroundColor(this.p.background).hitTestBehavior(HitTestMode.Block)
+        }
       }.width('100%').layoutWeight(1)
-      if (!this.sheet) {
+      if (!this.sheet && !this.suspending) {
         Divider().color(this.p.border).strokeWidth(0.5)
         Row() {
           this.nav(0, '对话', $r('app.media.chat'))

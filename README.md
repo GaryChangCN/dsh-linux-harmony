@@ -10,6 +10,7 @@
 - **文件** 在手机与默认工作区之间导入、导出顶层普通文件。单文件最多 32 MiB，列表最多 200 项。
 - **终端** 提供最多 8 个独立 PTY。默认目录为 `~/Documents/deepseek-harness/default-workspace`。
 - **运行** 查看系统信息、分段启动耗时并管理服务。重启 DSH 会中断模型任务，独立终端可以继续运行。
+- **休眠 Linux** 在运行页确认后，应用暂停 Linux 和所有来宾任务并返回桌面。重新打开时会唤醒原来的会话。休眠期间网络请求可能超时，建议等待登录和模型任务结束。系统回收进程、手动结束应用或重启手机后需要冷启动。
 
 ## 开发
 
@@ -18,6 +19,7 @@ git clone --recurse-submodules https://github.com/GaryChangCN/dsh-linux-harmony.
 cd dsh-linux-harmony
 python3 -m unittest discover -s tests -v
 node --experimental-strip-types tests/browser-links.mjs
+node --experimental-strip-types tests/linux-sleep.mjs
 python3 scripts/build.py --check
 ```
 

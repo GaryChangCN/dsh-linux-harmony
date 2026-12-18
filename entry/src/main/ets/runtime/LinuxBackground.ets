@@ -1,6 +1,7 @@
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BACKGROUND_SLEEP } from './LinuxSleep';
+import { BusinessError, systemDateTime } from '@kit.BasicServicesKit';
 import guest from 'libharmosail.so';
 
 // Request one system grant per background transition. Expiry releases the grant
@@ -62,6 +63,9 @@ export function beginLinuxBackground(runnable: boolean): void {
 }
 
 export function returnToLinuxForeground(): void {
+  const asleep = guest.terminalSleepState() === BACKGROUND_SLEEP;
+  const start = asleep ? systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) : 0;
   cancelLinuxBackground();
   guest.terminalSetBackground(false);
+  if (asleep) AppStorage.setOrCreate<number>('linuxResumedAt', start);
 }
