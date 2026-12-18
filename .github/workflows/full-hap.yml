@@ -8,6 +8,10 @@ on:
         type: choice
         default: all
         options: [all, alpine, kernel, web]
+      checkpoint:
+        description: Enable guest process checkpoint experiments in a test kernel
+        type: boolean
+        default: false
       compare_cache:
         description: Compare 512 and 16384 AOT page cache slots in the full guest
         type: boolean
@@ -53,6 +57,9 @@ jobs:
           bash third_party/HarmoSail/scripts/ci-apt-update.sh >"$RUNNER_TEMP/private/dependencies.log" 2>&1
           if [[ "${{ inputs.component }}" == alpine || "${{ inputs.component }}" == web ]]; then sudo apt-get install -y erofs-utils zstd; exit; fi
           sudo apt-get install -y clang llvm lld flex bison bc libelf-dev libssl-dev musl-tools cpio libglib2.0-dev e2fsprogs erofs-utils squashfs-tools genisoimage dosfstools exfatprogs libdrm-dev meson ninja-build python3-yaml libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers python3-mako libwayland-dev plasma-wayland-protocols python3-asn1crypto python3-cryptography debootstrap debian-archive-keyring gdisk zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
+      - name: Add checkpoint options to the disposable kernel checkout
+        if: inputs.checkpoint && inputs.component == 'kernel'
+        run: cat kernel/checkpoint.fragment >> third_party/HarmoSail/kernel/uml/full/kernel.fragment
       - name: Compile headless ARM64 UML and run upstream tests
         if: inputs.component == 'kernel' || inputs.component == 'all'
         working-directory: third_party/HarmoSail
@@ -64,6 +71,12 @@ jobs:
           scripts/build-uml-core.sh upstream linux "$RUNNER_TEMP/uml" >"$RUNNER_TEMP/private/kernel.log" 2>&1 || { tail -40 "$RUNNER_TEMP/private/kernel.log"; exit 1; }
           "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
           if [[ -n "${alpine:-}" ]]; then wait "$alpine"; fi
+      - name: Verify guest process checkpoint settings
+        if: inputs.checkpoint && inputs.component == 'kernel'
+        run: |
+          for option in CHECKPOINT_RESTORE PROC_PAGE_MONITOR UNIX_DIAG INET_DIAG; do
+            grep -Fx "CONFIG_$option=y" "$RUNNER_TEMP/uml/full-kbuild/.config"
+          done
       - name: Seal kernel objects and target sources
         if: inputs.component == 'kernel' || inputs.component == 'all'
         run: bash scripts/seal.sh kernel -C "$RUNNER_TEMP/uml/artifact/full" sdk
