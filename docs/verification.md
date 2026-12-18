@@ -36,3 +36,5 @@
 变更 DSH 锁文件时先运行 `python3 -m unittest discover -s tests -p test_share.py`。在构建日志中检查 `Shared duplicate Zod packages` 的结果。若数量变为零，核实上游是否已经合并依赖。不要强制把不同版本指向同一目录。先跑 `component=web` 检查 V8 缓存，再跑 `component=all` 检查完整服务和令牌轮换。同机对照应固定 Node 版本、用户目录的初始状态、启动命令和缓存预热方式，每次使用新进程，交替运行两个版本。服务器日志中只保留计数，勿输出启动地址。
 
 运行 `node tests/web-cache.mjs` 检查内置模块命中、外部插件回退和条件变化。构建时核对 `Indexed built-in Web imports`，在完整镜像上验证服务就绪、首页、重启和令牌轮换。仅统计路径数量不能推断启动耗时。
+
+构建镜像时，`dsh/prepare.mjs` 比较原始与优化后的安装依赖图、模型目录、协议、登录方法和文件差异，创建两种 MCP 传输对象并用子进程读取 Node 版本。随后 `dsh/warm-late.mjs` 在断网的新进程中验证按需加载的导出与 ESM 一致。真机需分别记录镜像更新、复用原盘和仅重启服务的耗时，并检查延迟功能的首次调用。不要使用真实账号或外部服务做离线测试。

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Precompile the actual web graph in a disposable, offline ARM64 home."""
 import json
+import os
+import subprocess
 import re
 from pathlib import Path
 import time
@@ -60,3 +62,8 @@ for path in set(imports.values()) - {None}:
     module = (root/path).resolve(strict=True)
     assert module.is_relative_to(root) and module.is_file()
 print('Indexed built-in Web imports:', len(imports))
+
+# NODE_OPTIONS loads warm.cjs, which only records the Web entry point's imports.
+with Path(__file__).with_name('warm-late.mjs').open('rb') as late:
+    subprocess.run(['node', '--input-type=module', '-'], check=True, stdin=late,
+                   cwd=root.parent, env=dict(os.environ, NODE_COMPILE_CACHE=str(root.parent/'v8-cache')))
