@@ -5,9 +5,15 @@ import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 
 export function initializeAppearance(context: common.UIAbilityContext): void {
-  const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
-  const mode = String(saved.getSync('mode', 'system'));
-  const accent = String(saved.getSync('accent', 'blue'));
+  let mode = 'system';
+  let accent = 'blue';
+  try {
+    const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
+    mode = String(saved.getSync('mode', mode));
+    accent = String(saved.getSync('accent', accent));
+  } catch (_) {
+    // A transient read failure must never replace the preferences on disk.
+  }
   AppStorage.setOrCreate<string>('appearanceMode', ['system', 'light', 'dark'].includes(mode) ? mode : 'system');
   AppStorage.setOrCreate<string>('appearanceAccent', ['green', 'blue', 'purple', 'graphite'].includes(accent) ? accent : 'blue');
   refreshAppearance(context, context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
@@ -72,12 +78,31 @@ export function updateWindow(context: common.UIAbilityContext, native: AppPalett
   }).catch(() => {});
 }
 
+// Loading a page or following the system never writes preferences. Persist
+// only the control the user touched, before changing its selected state.
+export function saveAppearance(context: common.UIAbilityContext, key: string, value: string): boolean {
+  try {
+    const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
+    const previous = saved.getSync(key, '');
+    saved.putSync(key, value);
+    try {
+      saved.flushSync();
+    } catch (_) {
+      // A later save of the other control must not flush a failed selection.
+      if (previous === '') saved.deleteSync(key);
+      else saved.putSync(key, previous);
+      return false;
+    }
+  } catch (_) {
+    return false;
+  }
+  AppStorage.setOrCreate<string>(key === 'mode' ? 'appearanceMode' : 'appearanceAccent', value);
+  applyAppearance(context);
+  return true;
+}
+
 export function applyAppearance(context: common.UIAbilityContext): void {
   const mode = AppStorage.get<string>('appearanceMode') ?? 'system';
-  const saved = preferences.getPreferencesSync(context, { name: 'harmosail-appearance' });
-  saved.putSync('mode', mode);
-  saved.putSync('accent', AppStorage.get<string>('appearanceAccent') ?? 'blue');
-  saved.flushSync();
   context.getApplicationContext().setColorMode(mode === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
     (mode === 'light' ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET));
   refreshAppearance(context, context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);

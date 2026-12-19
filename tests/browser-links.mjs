@@ -57,9 +57,9 @@ assert.equal(handoff.finish(stale, false), false)
 assert.equal(handoff.takeRetry(62000), '')
 
 const { THEME_OBSERVER, themeMessage, frameDark } = await import('../entry/src/main/ets/theme/WebTheme.ts')
-function observe(origin, top = true) {
+function observe(origin, top = true, actions) {
   const messages = []
-  let mode = 'system', update
+  let mode = 'system', update, click, time = 0
   const root = {getAttribute(name) { assert.equal(name, 'data-ds-theme-source'); return mode }}
   class MutationObserver {
     constructor(fn) { update = fn }
@@ -68,7 +68,8 @@ function observe(origin, top = true) {
       assert.deepEqual([...options.attributeFilter], ['data-ds-theme-source'])
     }
   }
-  const document = {documentElement: root, addEventListener(name, fn) {
+  const document = {documentElement: root, addEventListener(name, fn, capture) {
+    if (name === 'click') { assert.equal(capture, true); click = fn; return }
     assert.equal(name, 'DOMContentLoaded')
     fn()
   }}
@@ -76,8 +77,21 @@ function observe(origin, top = true) {
   const window = {location, open() {}}
   window.top = top ? window : {}
   runInNewContext(LOGIN_POPUP + THEME_OBSERVER, {
-    window, location, document, MutationObserver, console: {debug: s => messages.push(s)}
+    window, location, document, MutationObserver, performance: {now: () => time}, console: {debug: s => messages.push(s)}
   })
+  if (actions) {
+    for (const action of actions) {
+      if (typeof action === 'number') time += action
+      else if (action?.startsWith('click')) {
+        click({isTrusted: action !== 'click:synthetic', target: {closest(selector) {
+          assert.equal(selector, 'button[aria-pressed][class*="_themeCube"]')
+          if (action === 'click:other') return null
+          return {getAttribute(name) { assert.equal(name, 'aria-pressed'); return 'false' }}
+        }}})
+      } else { mode = action; update() }
+    }
+    return messages
+  }
   for (const next of ['dark', 'dark', 'light', 'unknown']) { mode = next; update?.() }
   return messages.map(themeMessage)
 }
@@ -85,6 +99,17 @@ assert.deepEqual(observe(WEB_ORIGIN), ['system', 'dark', 'light', 'system'])
 assert.deepEqual(observe(WEB_ORIGIN, false), [])
 assert.deepEqual(observe('https://example.com'), [])
 assert.equal(themeMessage('dsh:canvas:dark:unexpected'), '')
+// A trusted Web appearance choice briefly applies, then the host restores
+// the old value. Intentional reversals and navigation must stay quiet.
+assert.deepEqual(observe(WEB_ORIGIN, true, ['click', 'light', 3400, 'system', 'system']),
+  ['dsh:canvas:system', 'dsh:canvas:light', 'dsh:canvas:system', 'dsh:theme:reverted'])
+for (const actions of [
+  ['dark', 'system'], ['click:synthetic', 'light', 'system'], ['click:other', 'dark', 'system'],
+  ['click', 'light', 'click', 'system'], ['click', 'light', 16000, 'system'],
+  ['click', 2100, 'dark', 'system'], ['click', 'light', null, 'system'], ['click', 'dark', 'light']
+]) {
+  assert.ok(!observe(WEB_ORIGIN, true, actions).includes('dsh:theme:reverted'))
+}
 for (const dark of [true, false]) {
   assert.equal(frameDark(dark, true, 'system'), dark)
   assert.equal(frameDark(dark, true, 'dark'), true)
