@@ -93,16 +93,17 @@ def wait_for_web():
     if pending_route:
         record('http', 404)
     record('failure', 'HttpTimeout', last_errno)
-    for stage in ('returned', 'listening', 'announced', 'connected'):
+    for stage in ('returned', 'listening', 'connected'):
         if os.path.lexists(route / stage):
             record('location', stage)
     return False
 
 
-def probe(name, command):
+def probe(name, command, *, standby=False):
     record(name)
-    image = base / name
-    home = Path('/var/lib') / ('fixture-' + name)
+    slot = name + '-next' if standby else name
+    image = base / slot
+    home = Path('/var/lib') / ('fixture-' + slot)
     options = ['--shell-job', '--file-locks']
     if not image.exists():
         user = pwd.getpwnam('dsh')
@@ -122,6 +123,8 @@ def probe(name, command):
                     proof = src.read(65)
                 if not re.fullmatch(rb'[0-9a-f]{64}', proof):
                     return False
+                if name == 'web':
+                    record('location', 'initialized')
                 (image / 'boot').write_bytes(boot_digest())
                 record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
                 (image / 'proof').write_bytes(proof)
@@ -146,6 +149,15 @@ def probe(name, command):
     if os.path.lexists(home / 'after') or gate.exists():
         record('stale proof')
         return False
+    if name == 'web':
+        # The late checkpoint can reach the relay before the console starts.
+        for _ in range(200):
+            if (route / 'broker').is_socket():
+                break
+            time.sleep(.05)
+        else:
+            record('failure', 'BrokerTimeout', 0)
+            return False
     (image / 'saved').rename(image / 'consumed')
     os.sync()
     if not invoke(image, 'restore', '-d', *options):
@@ -188,16 +200,49 @@ def run():
         record('loader failed')
         return
     record('loader ok')
-    # Keep restored PIDs separate from early init and the console.
-    if not (base / 'web').exists():
-        try:
-            Path('/proc/sys/kernel/ns_last_pid').write_text('3000')
-        except OSError as err:
-            record('pid allocation', err.errno)
-    probe('web', ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
-                  '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
-                  'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
-                  '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'])
+    web_experiment()
+
+
+def reserve_pids(start):
+    # Leave early boot tasks and the already running Web instance alone.
+    try:
+        Path('/proc/sys/kernel/ns_last_pid').write_text(str(start))
+    except OSError as err:
+        record('pid allocation', err.errno)
+
+
+def web_experiment():
+    global result, started
+    command = ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
+               '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
+               'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
+               '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
+    first = base / 'web'
+    second = base / 'web-next'
+    standby = (first / 'consumed').exists()
+    restoring = (first / 'saved').is_file()
+    if standby and not second.exists():
+        record('no image')
+        record('done')
+        return
+    if not first.exists():
+        reserve_pids(3000)
+    ok = probe('web', command, standby=standby)
+    os.sync()
+    record('done')
+
+    # One additional disposable fixture, never a second restore of the
+    # first image. Keep its report separate from the verified broker input.
+    if not ok or standby or not restoring or second.exists():
+        return
+    time.sleep(30)
+    result = result.with_name('checkpoint-next')
+    result.touch(exist_ok=False)
+    result.chmod(0o644)
+    started = time.monotonic()
+    record('begin')
+    reserve_pids(6000)
+    probe('web', command, standby=True)
     os.sync()
     record('done')
 

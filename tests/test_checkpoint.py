@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import select
+import socket
 import shutil
 import subprocess as sp
 import sys
@@ -124,6 +125,16 @@ class Checkpoint(unittest.TestCase):
             tool.assert_called_once()
         self.assertFalse(self.boot.gate.exists())
 
+    def test_missing_broker_preserves_unreleased_web_image(self):
+        self.boot.route.mkdir()
+        (self.boot.route/'broker').touch()
+        self.image.rename(self.boot.base/'web')
+        with patch.object(self.boot, 'invoke') as tool, patch.object(self.boot.time, 'sleep'):
+            self.assertFalse(self.boot.probe('web', []))
+            tool.assert_not_called()
+        self.assertTrue((self.boot.base/'web/saved').exists())
+        self.assertFalse(self.boot.gate.exists())
+
     def test_consume_once(self):
         self.restore(True, True, b'a'*64)
 
@@ -144,6 +155,37 @@ class Checkpoint(unittest.TestCase):
         with patch.object(self.boot, 'invoke') as tool:
             self.assertFalse(self.boot.probe('small', []))
             tool.assert_not_called()
+
+    def test_only_verified_first_reopen_prepares_an_independent_standby(self):
+        first = self.boot.base/'web'
+        first.mkdir()
+        (first/'saved').touch()
+        initial_report = self.boot.result
+        with patch.object(self.boot, 'probe', return_value=False) as run, \
+                patch.object(self.boot.os, 'sync'), patch.object(self.boot, 'reserve_pids') as reserve, \
+                patch.object(self.boot.time, 'sleep') as sleep:
+            self.boot.web_experiment()
+            self.assertEqual(run.call_count, 1)
+            sleep.assert_not_called()
+            run.reset_mock()
+            run.return_value = True
+            self.boot.web_experiment()
+            self.assertEqual([call.kwargs['standby'] for call in run.call_args_list], [False, True])
+            self.assertEqual(self.boot.result.name, 'checkpoint-next')
+            self.assertNotIn('begin', initial_report.read_text())
+            reserve.assert_called_once_with(6000)
+
+    def test_missing_standby_never_replays_consumed_fixture(self):
+        first = self.boot.base/'web'
+        first.mkdir()
+        (first/'consumed').touch()
+        with patch.object(self.boot, 'probe') as run, patch.object(self.boot.os, 'sync'):
+            self.boot.web_experiment()
+            run.assert_not_called()
+            (self.boot.base/'web-next').mkdir()
+            self.boot.web_experiment()
+            run.assert_called_once()
+            self.assertTrue(run.call_args.kwargs['standby'])
 
     def test_report_excludes_raw_errors(self):
         with patch.object(self.boot.sp, 'run') as command:
@@ -196,9 +238,16 @@ class WebRelay(unittest.TestCase):
         wait_for(route/'broker')
         wait_for(root/'before')
         self.assertFalse((root/'after').exists())
+        # Initialization has completed, but neither a client nor the broker
+        # should be able to reach this instance before the restore gate.
+        with socket.socket() as check:
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            check.bind(('127.0.0.1', 8080))
+            check.listen(1)
+        self.assertFalse((route/'connected').exists())
         (root/'checkpoint-release').touch()
         wait_for(route/'connected')
-        self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening', 'announced')))
+        self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening')))
         self.assertTrue((root/'before').read_bytes() == (root/'after').read_bytes())
         with status.open('a') as log:
             log.write('2 proof 1\n')
@@ -221,6 +270,21 @@ class WebRelay(unittest.TestCase):
         except Exception:
             self.fail('local Web handoff failed')
         self.assertTrue(valid)
+        # A clean second initialization must reach the same closed-listener
+        # barrier without taking the first service's port or touching its HOME.
+        other = root/'standby'
+        other.mkdir()
+        other_env = dict(env, HOME=str(other), DSH_HOME=str(other/'.dsh'))
+        (root/'checkpoint-release').unlink()
+        standby = sp.Popen(command, env=other_env, cwd=other, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+        self.addCleanup(standby.wait, timeout=5)
+        self.addCleanup(standby.kill)
+        wait_for(other/'before')
+        self.assertIsNone(standby.poll())
+        self.assertFalse((other/'after').exists())
+        self.assertNotEqual((root/'before').read_bytes(), (other/'before').read_bytes())
+        with opener.open('http://127.0.0.1:8080/', timeout=5) as page:
+            self.assertEqual(page.status, 200)
         relay.terminate()
         self.assertEqual(child.wait(timeout=8), 0)
 
