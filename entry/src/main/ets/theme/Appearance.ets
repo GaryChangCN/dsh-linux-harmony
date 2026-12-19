@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { DARK_CANVAS, LIGHT_CANVAS, frameDark } from './WebTheme';
 import { window } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 
@@ -14,10 +15,10 @@ export function initializeAppearance(context: common.UIAbilityContext): void {
 
 export class AppPalette {
   dark: boolean = true;
-  background: string = '#000000';
-  canvas: string = '#101114';
-  surface: string = '#1C1C1E';
-  raised: string = '#29292C';
+  background: string = DARK_CANVAS;
+  canvas: string = DARK_CANVAS;
+  surface: string = '#232324';
+  raised: string = '#2C2C2E';
   selected: string = '#172F56';
   foreground: string = '#F2F2F2';
   secondary: string = '#C6C6CB';
@@ -27,14 +28,14 @@ export class AppPalette {
   selectedText: string = '#C7DEFF';
   border: string = '#39393C';
   warning: string = '#FF9D91';
-  overlay: string = '#EB000000';
+  overlay: string = '#EB151517';
 }
 
 export function makePalette(accent: string, dark: boolean): AppPalette {
   const p = new AppPalette();
   p.dark = dark;
   if (!dark) {
-    p.background = '#F1F3F5'; p.canvas = '#FFFFFF'; p.surface = '#FFFFFF'; p.raised = '#FFFFFF';
+    p.background = LIGHT_CANVAS; p.canvas = LIGHT_CANVAS; p.surface = '#F5F6F7'; p.raised = '#FFFFFF';
     p.foreground = '#191919'; p.secondary = '#45454A'; p.muted = '#65656B'; p.border = '#E5E6E8';
     p.selected = '#DFEBFF'; p.selectedText = '#0649BE'; p.accent = '#0A59F7'; p.onAccent = '#FFFFFF';
     p.warning = '#B72619';
@@ -58,6 +59,12 @@ export function refreshAppearance(context: common.UIAbilityContext, systemDark: 
   const accent = AppStorage.get<string>('appearanceAccent') ?? 'blue';
   const palette = makePalette(accent, mode === 'dark' || (mode === 'system' && systemDark));
   AppStorage.setOrCreate<AppPalette>('appPalette', palette);
+  updateWindow(context, palette);
+}
+
+export function updateWindow(context: common.UIAbilityContext, native: AppPalette): void {
+  const dark = frameDark(native.dark, true, AppStorage.get<string>('chatFrameMode') ?? 'system');
+  const palette = dark === native.dark ? native : makePalette('blue', dark);
   window.getLastWindow(context).then((main: window.Window) => {
     main.setWindowBackgroundColor(palette.background);
     main.setWindowSystemBarProperties({ statusBarColor: '#00000000', statusBarContentColor: palette.foreground,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink } from '../runtime/BrowserLinks';
-import { startupSteps, startupStep } from '../runtime/Startup';
+import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink, LoginHandoff } from '../runtime/BrowserLinks';
+import { startupSteps, startupStep, recoveryAction } from '../runtime/Startup';
 import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -8,7 +8,8 @@ import { KeyboardAvoidMode, SymbolGlyphModifier } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { picker } from '@kit.CoreFileKit';
 import guest from 'libharmosail.so';
-import { AppPalette, makePalette } from '../theme/Appearance';
+import { THEME_OBSERVER, frameDark, themeMessage } from '../theme/WebTheme';
+import { AppPalette, makePalette, updateWindow } from '../theme/Appearance';
 import { BrokerEvent, TerminalSession, TerminalSessions, LinuxInfo } from '../input/TerminalSessions';
 import { hasBundledDesktop, prepareBundledDesktop } from '../storage/DesktopStarter';
 import { startSpaceNotice } from '../storage/StartSpace';
@@ -41,13 +42,20 @@ struct Index {
   @State resumeNote: string = '';
   private sleepRequest: SleepRequest = new SleepRequest();
   @State @Watch('tabChanged') tab: number = 0;
+  @StorageLink('umlForeground') @Watch('foregroundChanged') foreground: boolean = true;
+  @State @Watch('updateFrame') webMode: string = 'system';
+  @State loginNotice: string = '';
+  private login: LoginHandoff = new LoginHandoff();
+  private loginTimer: number = -1;
   @State phase: string = 'disk';
   @State detail: string = '';
   @State launch: string = '';
-  @State webError: boolean = false;
+  @State @Watch('updateFrame') webError: boolean = false;
+  @State waitSeconds: number = 0;
+  private pageStarted: number = 0;
   @State loadingPage: boolean = false;
   @State online: boolean = false;
-  @State lowSpace: boolean = false;
+  @State @Watch('updateFrame') lowSpace: boolean = false;
   @State info: LinuxInfo | undefined = undefined;
   @State folder: Folder = emptyFolder();
   @State fileDetails: boolean = false;
@@ -80,10 +88,27 @@ struct Index {
   @State totalMs: number = 0;
   private sessions: TerminalSessions = this.newChannel();
 
+  private frame(): AppPalette {
+    const dark = frameDark(this.p.dark, this.tab === 0 && !this.webError && !this.lowSpace, this.webMode);
+    return dark === this.p.dark ? this.p : makePalette(AppStorage.get<string>('appearanceAccent') ?? 'blue', dark);
+  }
+
+  private updateFrame(): void {
+    const mode = this.tab === 0 && !this.webError && !this.lowSpace ? this.webMode : 'system';
+    if (mode === (AppStorage.get<string>('chatFrameMode') ?? 'system')) return;
+    AppStorage.setOrCreate<string>('chatFrameMode', mode);
+    updateWindow(this.context(), this.p);
+  }
+
   private reload(): void {
+    if (!this.launch || this.lowSpace) return;
+    this.clearLogin();
+    this.pageStarted = elapsedMs();
     try {
       this.webError = false;
-      this.web.loadUrl(this.launch);
+      this.waitSeconds = 0;
+      // After the initial token exchange, reconnect with the session cookie.
+      this.web.loadUrl(this.pageMs ? ORIGIN : this.launch);
       this.loadingPage = true;
       this.tab = 0;
     } catch (_) {
@@ -129,6 +154,8 @@ struct Index {
 
   aboutToDisappear(): void {
     this.cancelSleep();
+    this.clearLogin();
+    AppStorage.setOrCreate<string>('chatFrameMode', 'system');
     this.ticket++;
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
@@ -142,7 +169,7 @@ struct Index {
       if (this.fileDetails) { this.fileDetails = false; return true; }
       if (this.query) { this.query = ''; return true; }
       if (this.history.length && this.online && !this.busy && !this.lowSpace) {
-        const previous = this.history.pop();
+        const previous = this.history[this.history.length - 1];
         if (previous) this.listFiles(previous, this.folder.hidden, true);
         return true;
       }
@@ -160,6 +187,8 @@ struct Index {
   private async boot(): Promise<void> {
     const t = ++this.ticket;
     this.resumeNote = '';
+    this.webError = false;
+    this.waitSeconds = 0;
     this.phase = 'disk';
     this.detail = '';
     this.diskMs = this.linuxMs = this.serviceMs = this.pageMs = 0;
@@ -225,6 +254,9 @@ struct Index {
     this.drawer = false;
     this.online = false;
     this.lowSpace = false;
+    this.clearLogin();
+    this.webMode = 'system';
+    this.webError = false;
     this.launch = '';
     this.loadingPage = false;
     this.phase = 'failed';
@@ -242,6 +274,10 @@ struct Index {
     // The Alpine console starts the broker directly. No prompt matching or
     // shell input is needed, including when the first frame spans several reads.
     this.sessions.read(guest.terminalRead());
+    if (this.phase === 'linux' || this.phase === 'starting' || (this.loadingPage && !this.webError)) {
+      const seconds = Math.floor((elapsedMs() - (this.loadingPage ? this.pageStarted : this.startedAt)) / 1000);
+      if (seconds !== this.waitSeconds) this.waitSeconds = seconds;
+    }
     if (!this.online && elapsedMs() > this.deadline) {
       guest.terminalStop();
       this.failure('未收到 Alpine Linux 控制通道的响应，请重试。');
@@ -264,6 +300,8 @@ struct Index {
   }
 
   private serviceChanged(event: BrokerEvent): void {
+    this.clearLogin();
+    this.webMode = 'system';
     this.phase = event.phase ?? 'failed';
     this.resumeNote = '';
     this.cancelSleep();
@@ -277,6 +315,8 @@ struct Index {
     this.webError = false;
     const url = event.url ?? '';
     this.launch = this.phase === 'ready' && /^http:\/\/127\.0\.0\.1:8080\/\?token=[A-Za-z0-9_-]+$/.test(url) ? url : '';
+    this.pageStarted = elapsedMs();
+    this.waitSeconds = 0;
     this.loadingPage = !!this.launch;
     if (this.phase === 'ready' && !this.launch) {
       this.phase = 'failed';
@@ -305,20 +345,53 @@ struct Index {
       case 'disk': return '正在准备运行环境';
       case 'ready': return this.loadingPage ? '正在加载对话页' : '运行中';
       case 'linux': return '正在启动 Alpine Linux';
-      case 'starting': return '正在启动 DeepSeek Harness';
+      case 'starting': return '正在启动 DSH 服务';
       case 'stopping': return '正在停止服务';
       case 'stopped': return 'DSH 已停止';
-      case 'failed': return this.online ? 'DSH 服务异常' : '环境启动失败';
+      case 'failed': return this.online ? 'DSH 服务未能启动' : '环境启动失败';
       case 'missing': return '缺少 Linux 运行时';
       default: return '运行中';
     }
   }
 
-  private openBrowser(link: string, userGesture: boolean): void {
-    if (!isLoginLink(link) && !(userGesture && isExternalLink(link))) return;
-    this.context().openLink(link, { appLinkingOnly: false }).catch(() => {
-      this.toast('无法打开系统浏览器，请复制链接后在浏览器中打开');
-    });
+  private clearLogin(): void {
+    if (this.loginTimer >= 0) clearTimeout(this.loginTimer);
+    this.loginTimer = -1;
+    this.login.reset();
+    this.loginNotice = '';
+  }
+
+  private foregroundChanged(): void {
+    if (this.foreground && this.loginNotice === 'browser') {
+      // Returning from a browser is not proof that authorization succeeded.
+      this.clearLogin();
+      this.tab = 0;
+    }
+  }
+
+  private retryLogin(): void {
+    const link = this.login.takeRetry(elapsedMs());
+    this.clearLogin();
+    if (link) this.openBrowser(link, false);
+    else this.toast('请在对话页重新发起登录');
+  }
+
+  private async openBrowser(link: string, userGesture: boolean): Promise<void> {
+    const login = isLoginLink(link);
+    if (!login && !(userGesture && isExternalLink(link))) return;
+    if (login) {
+      this.clearLogin();
+      this.loginNotice = 'browser';
+      this.loginTimer = setTimeout(() => this.clearLogin(), 60000);
+    }
+    const attempt = login ? this.login.begin(link, elapsedMs()) : -1;
+    try {
+      await this.context().openLink(link, { appLinkingOnly: false });
+      if (login) this.login.finish(attempt, true);
+    } catch (_) {
+      if (!login) this.toast('无法打开链接，请检查默认浏览器设置');
+      else if (this.login.finish(attempt, false)) this.loginNotice = 'failed';
+    }
   }
 
   private async attach(result: FileSelectorResult): Promise<void> {
@@ -338,7 +411,8 @@ struct Index {
       const next = await new Workspace(channel, this.context(), path).browse(hidden);
       if (channel !== this.sessions) return;
       if (this.folder.path !== path) {
-        if (!returning) {
+        if (returning) this.history.pop();
+        else {
           if (this.history[this.history.length - 1] === path) this.history.pop();
           else this.history = this.history.slice(-63).concat([this.folder.path]);
         }
@@ -349,8 +423,8 @@ struct Index {
     } catch (e) {
       if (channel !== this.sessions) return;
       if (path === this.folder.path && hidden === this.folder.hidden) {
-        this.folder = emptyFolder(path, hidden);
-        this.fileHint = (e as Error).message;
+        // Preserve the last successful listing, search and scroll position.
+        this.fileHint = (e as Error).message || '读取失败，请刷新重试。';
       } else {
         this.toast((e as Error).message);
       }
@@ -406,6 +480,7 @@ struct Index {
   }
 
   private tabChanged(): void {
+    this.updateFrame();
     const tab = this.tab;
     if (!this.online || this.lowSpace) return;
     if (tab === 3) this.sessions.requestSystemInfo();
@@ -479,6 +554,9 @@ struct Index {
   }
 
   private restartService(): void {
+    this.clearLogin();
+    this.webError = false;
+    this.waitSeconds = 0;
     this.startedAt = this.milestone = elapsedMs();
     this.restartSample = true;
     this.totalMs = this.pageMs = this.serviceMs = 0;
@@ -513,23 +591,48 @@ struct Index {
   }
 
   @Builder
+  loginBar() {
+    Row({ space: 6 }) {
+      Text(this.loginNotice === 'failed' ? '无法打开浏览器，请检查默认浏览器设置。' :
+        '请在系统浏览器完成授权，再返回对话页。')
+        .fontSize(14).fontColor(this.frame().foreground).layoutWeight(1)
+      if (this.loginNotice === 'failed') {
+        Button('重试').fontSize(14).height(40).backgroundColor(this.frame().accent).fontColor(this.frame().onAccent)
+          .onClick(() => this.retryLogin())
+      }
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.frame().secondary])
+      }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
+        .accessibilityText('关闭登录提示').onClick(() => this.clearLogin())
+    }.width('100%').padding({ left: 14, right: 4, top: 6, bottom: 6 }).backgroundColor(this.frame().surface)
+  }
+
+  private problem(): string {
+    if (this.lowSpace) return 'Linux 已暂停。请腾出至少 1.5 GiB 可用空间后恢复。';
+    if (this.webError) return '重新加载不会停止终端或正在运行的任务。';
+    if (this.phase === 'stopped') return '启动服务后可继续对话。文件和终端仍可使用。';
+    if (/[一-龥]/.test(this.detail) && !/https?:|token=|\/data\//i.test(this.detail)) return this.detail;
+    return this.online ? '请重试启动服务。文件和终端仍可使用。' : '请检查手机存储空间，再重新启动环境。';
+  }
+
+  @Builder
   statusPane() {
-    Column({ space: 14 }) {
-      Image($r('app.media.mark')).width(46).height(46).fillColor(this.p.accent)
-      Text('DSH Linux').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
-      Text(this.title()).fontSize(16).fontColor(this.p.secondary)
-      if (this.lowSpace || this.webError || this.phase === 'failed' || this.phase === 'stopped' || this.phase === 'missing') {
-        Text(this.lowSpace ? 'Alpine Linux 已暂停。请释放手机空间后恢复。' :
-          (this.webError ? '可以重新连接，也可以在设置的「DSH 服务」中重启服务。' : this.detail))
-          .fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor(this.p.muted)
-        if (this.phase !== 'missing') {
-          this.action(this.phase === 'stopped' ? '启动 DSH' : (this.lowSpace ? '恢复' : '重试'), () => this.retry(), true)
-        }
-        if (this.online && !this.lowSpace) {
-          this.action('打开终端', () => { this.tab = 2; })
-        }
-      } else {
-        if (startupStep(this.phase, this.restartSample) >= 0) {
+    Scroll() {
+      Column({ space: 16 }) {
+        Image($r('app.media.mark')).width(48).height(48).fillColor(this.p.accent).accessibilityLevel('no')
+        Text(this.title()).fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+          .textAlign(TextAlign.Center)
+        if (this.lowSpace || this.webError || this.phase === 'failed' || this.phase === 'stopped' || this.phase === 'missing') {
+          Text(this.problem()).fontSize(15).lineHeight(23).textAlign(TextAlign.Center).fontColor(this.p.secondary)
+          if (this.phase !== 'missing' || this.lowSpace) {
+            Button(recoveryAction(this.lowSpace, this.webError, this.phase, this.online))
+              .height(44).fontSize(16).backgroundColor(this.p.accent).fontColor(this.p.onAccent)
+              .onClick(() => this.retry())
+          }
+          if (this.webError && this.online && !this.lowSpace) {
+            this.action('重启服务', () => this.confirm(true))
+          }
+        } else if (startupStep(this.phase, this.restartSample) >= 0) {
           Row({ space: 6 }) {
             ForEach(startupSteps(this.restartSample), (label: string, index: number) => {
               Column({ space: 10 }) {
@@ -549,28 +652,42 @@ struct Index {
           }.padding({ top: 18, bottom: 18, left: 8, right: 8 }).borderRadius(22).backgroundColor(this.p.surface)
             .width('100%').constraintSize({ maxWidth: this.restartSample ? 208 : 360 }).margin({ top: 12 })
           if (this.phase === 'disk' || this.phase === 'linux') {
-            Text('首次启动或更新后，准备环境可能需要一些时间。')
-              .fontSize(13).lineHeight(20).textAlign(TextAlign.Center).fontColor(this.p.muted)
+            Text('首次准备可能较久，请保持应用打开。')
+              .fontSize(14).textAlign(TextAlign.Center).fontColor(this.p.secondary)
           } else if (this.phase === 'starting') {
-            Text('Linux 已就绪，可以先使用文件和终端。').fontSize(13).fontColor(this.p.muted)
-          } else if (this.loadingPage) {
-            Button('显示页面').fontSize(14).fontColor(this.p.accent).backgroundColor(Color.Transparent)
-              .onClick(() => { this.loadingPage = false; })
+            Text('Linux 已就绪，可以先使用文件和终端。')
+              .fontSize(14).textAlign(TextAlign.Center).fontColor(this.p.secondary)
+          }
+          if (this.waitSeconds >= 8) {
+            Text('已等待 ' + this.waitSeconds + ' 秒').fontSize(14).fontColor(this.p.secondary)
+            if (this.loadingPage) {
+              Flex({ justifyContent: FlexAlign.Center, wrap: FlexWrap.Wrap }) {
+                this.action('显示页面', () => { this.loadingPage = false; })
+                this.action('重新加载', () => this.reload(), true)
+              }.width('100%')
+            }
           }
         } else {
           LoadingProgress().width(26).height(26).color(this.p.accent)
         }
-      }
-    }.width('100%').height('100%').padding(32).justifyContent(FlexAlign.Center).backgroundColor(this.p.background)
+      }.width('100%').constraintSize({ maxWidth: 400 }).padding({ left: 24, right: 24, top: 20, bottom: 20 })
+    }.width('100%').height('100%').align(Alignment.Center).backgroundColor(this.p.background)
   }
 
   @Builder
   conversation() {
     if (this.launch) {
       Web({ src: this.launch, controller: this.web })
+        .backgroundColor(this.frame().background)
         .javaScriptAccess(true).domStorageAccess(true).fileAccess(false)
-        .darkMode(WebDarkMode.Auto).forceDarkAccess(false).multiWindowAccess(true)
-        .javaScriptOnDocumentStart([{ script: LOGIN_POPUP, scriptRules: [WEB_ORIGIN] }])
+        .darkMode(this.p.dark ? WebDarkMode.On : WebDarkMode.Off).forceDarkAccess(false).multiWindowAccess(true)
+        .javaScriptOnDocumentStart([{ script: LOGIN_POPUP + THEME_OBSERVER, scriptRules: [WEB_ORIGIN] }])
+        .onConsole((event) => {
+          const mode = themeMessage(event.message.getMessage());
+          if (!mode) return false;
+          this.webMode = mode;
+          return true;
+        })
         .onWindowNew((e) => {
           e.handler.setWebController(null);
           this.openBrowser(e.targetUrl, e.isUserTrigger);
@@ -586,10 +703,13 @@ struct Index {
           return true;
         })
         .onErrorReceive((e) => {
-          if (e.request.isMainFrame() && e.request.getRequestUrl().startsWith(ORIGIN)) this.webError = true;
+          if (this.launch && e.request.isMainFrame() && e.request.getRequestUrl().startsWith(ORIGIN)) this.webError = true;
+        })
+        .onHttpErrorReceive((e) => {
+          if (this.launch && e.request.isMainFrame() && e.request.getRequestUrl().startsWith(ORIGIN)) this.webError = true;
         })
         .onPageEnd((e) => {
-          if (!e.url.startsWith(ORIGIN) || e.url.includes('token=')) return;
+          if (!this.launch || this.webError || !e.url.startsWith(ORIGIN) || e.url.includes('token=')) return;
           this.loadingPage = false;
           if (!this.pageMs) {
             const end = elapsedMs();
@@ -597,7 +717,7 @@ struct Index {
             this.totalMs = end - this.startedAt;
           }
         })
-        .onRenderExited(() => { this.webError = true; })
+        .onRenderExited(() => { if (this.launch) this.webError = true; })
         .width('100%').height('100%')
         .visibility(this.tab === 0 && !this.lowSpace && !this.webError ? Visibility.Visible : Visibility.Hidden)
     }
@@ -627,12 +747,13 @@ struct Index {
 
   private tabStyle(index: number): BottomTabBarStyle {
     const item = DESTINATIONS[index];
+    const colors = this.frame();
     const symbol: TabBarSymbol = {
-      normal: new SymbolGlyphModifier(item.icon).fontColor([this.p.secondary]),
-      selected: new SymbolGlyphModifier(item.selected).fontColor([this.p.accent])
+      normal: new SymbolGlyphModifier(item.icon).fontColor([colors.secondary]),
+      selected: new SymbolGlyphModifier(item.selected).fontColor([colors.accent])
     };
     return BottomTabBarStyle.of(symbol, item.title).labelStyle({
-      selectedColor: this.p.accent, unselectedColor: this.p.secondary
+      selectedColor: colors.accent, unselectedColor: colors.secondary
     });
   }
 
@@ -640,8 +761,13 @@ struct Index {
   mainView() {
     Tabs({ barPosition: BarPosition.End, index: this.tab }) {
       TabContent() {
-        Stack() { this.conversation() }
-          .width('100%').height('100%').padding({ bottom: this.bottomInset() })
+        Column() {
+          Stack() { this.conversation() }.width('100%').layoutWeight(1)
+          if (this.loginNotice && this.launch && !this.webError && !this.lowSpace) {
+            this.loginBar()
+          }
+        }.width('100%').height('100%').padding({ bottom: this.bottomInset() })
+          .backgroundColor(this.frame().background)
       }.tabBar(this.tabStyle(0))
       TabContent() {
         if (!this.online || this.lowSpace) {
@@ -667,7 +793,7 @@ struct Index {
       TabContent() {
         this.settingsPanel()
       }.tabBar(this.tabStyle(3))
-    }.width('100%').height('100%').backgroundColor(this.p.background)
+    }.width('100%').height('100%').backgroundColor(this.frame().background)
       .scrollable(false).animationDuration(0).attributeModifier(this.keyboard ? this.hiddenBar : this.bar)
       .barHeight(this.keyboard || !FLOATING_TABS ? 0 : TAB_HEIGHT, true)
       .onChange((index: number) => { this.tab = index; })
@@ -676,12 +802,12 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Column().width('100%').height('100%').backgroundColor(this.p.background)
+      Column().width('100%').height('100%').backgroundColor(this.frame().background)
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
       this.mainView()
       if (!FLOATING_TABS && !this.keyboard) {
-        CompactNavigation({ tab: $tab })
+        CompactNavigation({ tab: $tab, p: this.frame() })
       }
       if (this.suspending) {
         Column({ space: 16 }) {

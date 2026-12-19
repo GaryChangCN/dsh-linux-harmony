@@ -34,3 +34,60 @@ assert.equal(isExternalLink('https://example.com/'), true)
 for (const link of [WEB_ORIGIN, 'http://localhost:8080', 'file:///data/test', 'javascript:alert(1)', 'https://a@b.com/']) {
   assert.equal(isExternalLink(link), false)
 }
+
+// A failed dispatch is retryable only briefly. Success, timeout, a newer
+// attempt or a service restart must never bring back an older destination.
+const { LoginHandoff } = await import('../entry/src/main/ets/runtime/BrowserLinks.ts')
+const handoff = new LoginHandoff()
+assert.equal(handoff.begin('https://example.com/', 0), -1)
+assert.equal(handoff.takeRetry(10), '')
+const older = handoff.begin(login, 100)
+const newer = handoff.begin(login + '&attempt=2', 200)
+assert.equal(handoff.finish(older, false), false)
+assert.equal(handoff.finish(newer, false), true)
+assert.equal(handoff.takeRetry(300), login + '&attempt=2')
+assert.equal(handoff.takeRetry(301), '')
+assert.equal(handoff.finish(handoff.begin(login, 400), true), true)
+assert.equal(handoff.takeRetry(401), '')
+handoff.finish(handoff.begin(login, 500), false)
+assert.equal(handoff.takeRetry(60500), '')
+const stale = handoff.begin(login, 61000)
+handoff.reset()
+assert.equal(handoff.finish(stale, false), false)
+assert.equal(handoff.takeRetry(62000), '')
+
+const { THEME_OBSERVER, themeMessage, frameDark } = await import('../entry/src/main/ets/theme/WebTheme.ts')
+function observe(origin, top = true) {
+  const messages = []
+  let mode = 'system', update
+  const root = {getAttribute(name) { assert.equal(name, 'data-ds-theme-source'); return mode }}
+  class MutationObserver {
+    constructor(fn) { update = fn }
+    observe(el, options) {
+      assert.equal(el, root)
+      assert.deepEqual([...options.attributeFilter], ['data-ds-theme-source'])
+    }
+  }
+  const document = {documentElement: root, addEventListener(name, fn) {
+    assert.equal(name, 'DOMContentLoaded')
+    fn()
+  }}
+  const location = {origin}
+  const window = {location, open() {}}
+  window.top = top ? window : {}
+  runInNewContext(LOGIN_POPUP + THEME_OBSERVER, {
+    window, location, document, MutationObserver, console: {debug: s => messages.push(s)}
+  })
+  for (const next of ['dark', 'dark', 'light', 'unknown']) { mode = next; update?.() }
+  return messages.map(themeMessage)
+}
+assert.deepEqual(observe(WEB_ORIGIN), ['system', 'dark', 'light', 'system'])
+assert.deepEqual(observe(WEB_ORIGIN, false), [])
+assert.deepEqual(observe('https://example.com'), [])
+assert.equal(themeMessage('dsh:canvas:dark:unexpected'), '')
+for (const dark of [true, false]) {
+  assert.equal(frameDark(dark, true, 'system'), dark)
+  assert.equal(frameDark(dark, true, 'dark'), true)
+  assert.equal(frameDark(dark, true, 'light'), false)
+  assert.equal(frameDark(dark, false, dark ? 'light' : 'dark'), dark)
+}

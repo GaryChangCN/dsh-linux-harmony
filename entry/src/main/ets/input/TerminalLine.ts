@@ -45,3 +45,9 @@ export function terminalInk(rgb: number, background: number, dark: boolean): num
   }
   return rgb;
 }
+
+// A pasted newline can submit commands even when the user only taps Tab
+// or an arrow. Check the draft on every write, including a trailing newline.
+export function needsConfirmation(draft: string): boolean {
+  return /[\r\n]/.test(draft);
+}

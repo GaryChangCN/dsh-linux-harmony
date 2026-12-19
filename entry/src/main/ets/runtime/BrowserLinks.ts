@@ -36,3 +36,37 @@ export function isExternalLink(link: string): boolean {
   return /^https?:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}(?::[0-9]{1,5})?(?:[/?#][^\s\\]*)?$/i.test(link) &&
     !/^https?:\/\/(?:[^/]+\.)?localhost(?:[:/?#]|$)/i.test(link);
 }
+
+// Keep a failed handoff in memory only. A new attempt or a service change
+// invalidates late openLink completions and any previously offered retry.
+export class LoginHandoff {
+  private sequence: number = 0;
+  private destination: string = '';
+  private expires: number = 0;
+
+  begin(link: string, now: number): number {
+    this.reset();
+    if (!isLoginLink(link)) return -1;
+    this.destination = link;
+    this.expires = now + 60000;
+    return this.sequence;
+  }
+
+  finish(attempt: number, opened: boolean): boolean {
+    if (attempt !== this.sequence || !this.destination) return false;
+    if (opened) this.reset();
+    return true;
+  }
+
+  takeRetry(now: number): string {
+    const link = now < this.expires ? this.destination : '';
+    this.reset();
+    return link;
+  }
+
+  reset(): void {
+    this.sequence++;
+    this.destination = '';
+    this.expires = 0;
+  }
+}

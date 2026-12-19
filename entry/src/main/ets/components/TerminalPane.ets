@@ -2,7 +2,7 @@
 // Adapted from HarmoSail's UmlBoot terminal and session sheet.
 import type { TerminalRun } from 'libharmosail.so';
 import { AppPalette, makePalette } from '../theme/Appearance';
-import { TerminalLine, splitTerminalLine, terminalInk } from '../input/TerminalLine';
+import { TerminalLine, splitTerminalLine, terminalInk, needsConfirmation } from '../input/TerminalLine';
 import { TerminalSession, TerminalSessions } from '../input/TerminalSessions';
 
 interface TerminalListItem {
@@ -102,7 +102,26 @@ export struct TerminalPane {
   }
 
   private submit(ending: string = '\r', discard: boolean = false): void {
-    if (this.sessions.send((discard ? '' : this.command) + ending)) {
+    const draft = discard ? '' : this.command;
+    if (needsConfirmation(draft)) {
+      const id = this.currentTerminal;
+      this.getUIContext().showAlertDialog({
+        title: '向「' + this.name + '」发送多行输入？',
+        message: '换行可能让终端立即执行多条命令。',
+        primaryButton: { value: '继续编辑', action: () => {} },
+        secondaryButton: { value: '发送', action: () => {
+          if (this.currentTerminal === id && this.sessions.active()?.id === id && this.command === draft) {
+            this.writeInput(draft + ending);
+          }
+        } }
+      });
+      return;
+    }
+    this.writeInput(draft + ending);
+  }
+
+  private writeInput(input: string): void {
+    if (this.sessions.send(input)) {
       this.draft('');
       this.follow(true);
     } else {

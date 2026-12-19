@@ -38,14 +38,16 @@ struct Privacy {
 
   build() {
     Column({ space: 14 }) {
-      Text('DSH Linux').fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.palette.foreground)
-      Text('在手机上运行 Alpine Linux 与 DeepSeek Harness。首次启动前请阅读以下说明。')
-        .fontSize(14).lineHeight(22).fontColor(this.palette.secondary)
-      Scroll() { PrivacyContent() }.layoutWeight(1).width('100%').id('privacy-content')
-      Button('同意并继续').id('privacy-accept').width('100%').enabled(!this.busy)
+      Scroll() {
+        Column({ space: 16 }) {
+          Image($r('app.media.mark')).width(44).height(44).fillColor(this.palette.accent).accessibilityLevel('no')
+          PrivacyContent()
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).width('100%').id('privacy-content')
+      Button(this.busy ? '正在准备…' : '同意并继续').id('privacy-accept').width('100%').enabled(!this.busy)
         .backgroundColor(this.palette.accent).fontColor(this.palette.onAccent).onClick(() => this.accept())
-      Button('暂不同意，退出应用').id('privacy-decline').width('100%').enabled(!this.busy)
-        .backgroundColor(this.palette.raised).fontColor(this.palette.foreground).onClick(() => this.leave())
+      Button('不同意并退出').id('privacy-decline').width('100%').enabled(!this.busy)
+        .backgroundColor(this.palette.surface).fontColor(this.palette.foreground).onClick(() => this.leave())
     }.width('100%').height('100%').padding(24).backgroundColor(this.palette.background)
   }
 }

@@ -75,3 +75,33 @@ assert.deepEqual(pathBar(WORKSPACE + '-copy', false).at(-1).title, 'default-work
 assert.deepEqual(pathBar('/home/dsh-other/src', false), breadcrumbs('/home/dsh-other/src'))
 assert.deepEqual(pathBar(WORKSPACE, true), breadcrumbs(WORKSPACE))
 assert.deepEqual([320, 358, 359, 366, 600].map(gridColumns), [3, 3, 4, 4, 6])
+
+const { directoryPath } = await import('../entry/src/main/ets/runtime/FileView.ts')
+assert.equal(directoryPath('~'), HOME)
+assert.equal(directoryPath('~/中文 文件/./'), HOME + '/中文 文件')
+assert.equal(directoryPath('/usr//local/'), '/usr/local')
+assert.equal(directoryPath('///'), '/')
+assert.equal(directoryPath('/space '), '/space ')
+for (const path of ['', 'file', '../etc', '~/../etc', '/tmp/..', '~someone', '/etc\n', '/bad\x00name']) {
+  assert.equal(directoryPath(path), '')
+}
+const { needsConfirmation } = await import('../entry/src/main/ets/input/TerminalLine.ts')
+assert.equal(needsConfirmation('uname -m'), false)
+for (const command of ['ls\n', 'ls\rwhoami', 'pwd\r\nls']) assert.equal(needsConfirmation(command), true)
+const { recoveryAction } = await import('../entry/src/main/ets/runtime/Startup.ts')
+assert.equal(recoveryAction(true, true, 'ready', true), '恢复 Linux')
+assert.equal(recoveryAction(false, true, 'ready', true), '重新加载页面')
+assert.equal(recoveryAction(false, false, 'stopped', true), '启动 DSH')
+assert.equal(recoveryAction(false, false, 'failed', true), '重试启动服务')
+assert.equal(recoveryAction(false, false, 'failed', false), '重新启动环境')
+assert.equal(recoveryAction(false, false, 'missing', false), '')
+
+const { DARK_CANVAS, LIGHT_CANVAS } = await import('../entry/src/main/ets/theme/WebTheme.ts')
+const { readFileSync } = await import('node:fs')
+for (const [mode, color] of [['base', LIGHT_CANVAS], ['dark', DARK_CANVAS]]) {
+  const file = new URL(`../entry/src/main/resources/${mode}/element/color.json`, import.meta.url)
+  const { color: colors } = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(colors.find(c => c.name === 'start_bg').value, color)
+}
+assert.equal(DARK_CANVAS, '#151517')
+assert.equal(LIGHT_CANVAS, '#FFFFFF')
