@@ -149,6 +149,23 @@ class Runtime(unittest.TestCase):
         finally:
             self.dsh.process = None
 
+    def test_checkpoint_relay_needs_no_workspace_patch(self):
+        relay = '/opt/checkpoint/bridge.py'
+        popen = subprocess.Popen
+        def launch(cmd, **kwargs):
+            self.assertEqual(cmd, [relay])
+            return popen(['/bin/sh', '-c', 'exit 1'], **kwargs)
+        with patch.object(service, 'COMMAND', [relay, 'web']), \
+                patch.object(service.subprocess, 'Popen', side_effect=launch):
+            self.dsh.start()
+            self.assertIsNone(self.dsh.patch)
+            self.dsh.process.wait(timeout=3)
+            self.dsh.poll()
+            self.assertEqual(self.events[-1]['phase'], 'failed')
+            self.dsh.start()
+            self.dsh.close()
+            self.dsh.process = None
+
     def test_diagnostic_does_not_export_child_output(self):
         # Synthetic failure with a private-looking URL. Only a known category can leave the guest.
         binary = self.home/'broken.sh'

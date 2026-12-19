@@ -7,7 +7,6 @@ import re
 import signal
 import stat
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -83,13 +82,19 @@ class DshService:
             return
         self.reason = ''
         try:
-            # The web profile picks Documents independently of cwd. Pass this
-            # overlay before the first web flag, leaving the user profile intact.
-            self.patch = tempfile.NamedTemporaryFile(mode='w', suffix='.yml')
-            self.patch.write('- id: workspace-controller\n  config:\n    documentsDirectory: ' +
-                             json.dumps(str(self.documents)) + '\n')
-            self.patch.flush()
-            cmd = COMMAND[:2] + ['--patch', self.patch.name] + COMMAND[2:]
+            # The isolated checkpoint relay only forwards a verified URL.
+            # Its restored server already has a workspace overlay from boot.py.
+            if COMMAND[0] == '/opt/checkpoint/bridge.py':
+                cmd = COMMAND[:1]
+            else:
+                import tempfile
+                # The web profile picks Documents independently of cwd. Pass this
+                # overlay before the first web flag, leaving the user profile intact.
+                self.patch = tempfile.NamedTemporaryFile(mode='w', suffix='.yml')
+                self.patch.write('- id: workspace-controller\n  config:\n    documentsDirectory: ' +
+                                 json.dumps(str(self.documents)) + '\n')
+                self.patch.flush()
+                cmd = COMMAND[:2] + ['--patch', self.patch.name] + COMMAND[2:]
             self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.DEVNULL,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                             start_new_session=True, env=dict(os.environ, NO_COLOR='1'))
@@ -150,7 +155,8 @@ class DshService:
             self.deadline = 0
         if proc.poll() is None:
             return
-        self.patch.close()
+        if self.patch:
+            self.patch.close()
         proc.stdout.close()
         self.process, self.url, self.tail = None, '', b''
         stopped, self.stop_at = self.stop_at, 0
@@ -326,4 +332,5 @@ class DshService:
             self.kill(signal.SIGKILL)
             self.process.wait()
             self.process.stdout.close()
-            self.patch.close()
+            if self.patch:
+                self.patch.close()

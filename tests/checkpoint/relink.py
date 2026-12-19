@@ -15,12 +15,13 @@ import link
 
 KERNEL = 'fe61fdb134b185a392dc3267ddd1c707b3278bb143b7f653fa6680b8e18fbe42'
 ALPINE = 'f3f4bcb187ce510cfbb3e19262b4ff0bd3243ff59d09bc9424cb658e78b842d8'
+ALPINE_CRIU = '9e36b0d8bec257ef09cf6b7b89aedcaf8bb9cc9b1483b333acae968d2d1a8b2d'
 
 
 def relink(sdk, alpine, out, profile_check=False):
-    if (link.validate(alpine / 'alpine.erofs', alpine / 'pack') != ALPINE
+    if (link.validate(alpine / 'alpine.erofs', alpine / 'pack') not in (ALPINE, ALPINE_CRIU)
             or not all((alpine / 'pack' / name).is_file() for name in ('checkpoint-test', 'checkpoint-web'))):
-        raise ValueError('Expected experimental Alpine from 50481590767')
+        raise ValueError('Expected experimental Alpine from 50481590767 or 50509649806')
     kernel = (sdk / 'kernel.o').read_bytes()
     if hashlib.sha256(kernel).hexdigest() != KERNEL:
         raise ValueError('Expected experimental kernel from 50355797464')
@@ -34,7 +35,8 @@ def relink(sdk, alpine, out, profile_check=False):
         raise ValueError('Unexpected overlay layout')
     files = {'reuse/' + name: (mode, (HERE / name).read_bytes())
              for name, mode in [('boot.py', 0o644), ('barrier.cjs', 0o644), ('bridge.py', 0o755)]}
-    files['session_agent.py'] = (0o644, (ROOT / 'native/terminal/session_agent.py').read_bytes())
+    for name in ('session_agent.py', 'dsh_service.py'):
+        files[name] = (0o644, (ROOT / 'native/terminal' / name).read_bytes())
     if profile_check:
         files['reuse/profile-check.cjs'] = (0o644, (HERE / 'profile-check.cjs').read_bytes())
     # Only populate a new experiment's upper layer. Never alter lower files,
@@ -43,7 +45,7 @@ def relink(sdk, alpine, out, profile_check=False):
     if [ ! -f /state/reuse-installed ]; then
         [ ! -e /newroot/var/lib/dsh-checkpoint ] || exit 1
         cp /reuse/* /newroot/opt/checkpoint/ || exit 1
-        cp /session_agent.py /newroot/opt/dsh/session_agent.py || exit 1
+        cp /session_agent.py /dsh_service.py /newroot/opt/dsh/ || exit 1
         echo ready >/state/reuse-installed || exit 1
     fi
 """

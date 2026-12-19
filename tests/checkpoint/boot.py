@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Restore a clean Web template against the isolated guest’s persistent home."""
+import time
+
+entered = time.monotonic()
+
 from contextlib import contextmanager
 import hashlib
 import json
-import tempfile
 import os
 from pathlib import Path
 import pwd
 import re
 import subprocess as sp
-import time
 
 base = Path('/var/lib/dsh-checkpoint')
 result = Path('/run/checkpoint-status')
@@ -25,7 +27,10 @@ def record(*fields):
 
 
 def invoke(directory, action, *args):
-    logs = Path(tempfile.mkdtemp(prefix='checkpoint-log-', dir=result.parent))
+    # A private fresh directory on tmpfs. Avoid loading tempfile, shutil
+    # and random on every restore. Keep mkdtemp for the durable first save.
+    logs = result.parent / ('checkpoint-log-' + os.urandom(12).hex())
+    logs.mkdir(mode=0o700)
     log = logs / (action + '.log')
     cmd = [tool, action, '--no-default-config', '-v1', '-D', directory, '-o', log, *args]
     # CRIU 4.1.1's empty-range feature probe succeeds on UML, but scanning
@@ -33,9 +38,27 @@ def invoke(directory, action, *args):
     env = dict(os.environ)
     if action == 'dump':
         env['CRIU_FAULT'] = '135'  # FI_DONT_USE_PAGEMAP_SCAN on the pinned version
+    before = os.times()
     with (logs / 'stderr').open('wb') as err:
-        status = sp.run(cmd, stdout=err, stderr=err, env=env, timeout=120).returncode
+        with sp.Popen(cmd, stdout=err, stderr=err, env=env) as proc:
+            try:
+                status = proc.wait(timeout=120)
+            except sp.TimeoutExpired:
+                proc.kill()
+                raise
     record(action, status)
+    # Read the exited process's slot before any further guest command.
+    # Absence of diagnostics must not affect the restore decision.
+    try:
+        rows = Path('/proc/harmosail_aot').read_text().splitlines()[1:]
+        hits = sum(int(count) for pid, _, count in map(str.split, rows) if pid == str(proc.pid))
+    except (OSError, ValueError):
+        hits = -1
+    record('aot', hits)
+    after = os.times()
+    child_cpu = (after.children_user - before.children_user +
+                 after.children_system - before.children_system)
+    record('childcpu', round(child_cpu * 1000))
     if status:
         # Only source file/line identifiers leave the root-only directory.
         text = log.read_text(errors='ignore') if log.exists() else ''
@@ -129,6 +152,7 @@ def inventory(image):
 
 
 def prepare(command, home, image):
+    import tempfile
     reserve_pids(3000)
     # A hard stop before publication leaves an unreferenced staging directory.
     staging = Path(tempfile.mkdtemp(prefix='building-', dir=base))
@@ -245,6 +269,11 @@ def run():
     route.mkdir(mode=0o700)
     os.chown(route, user.pw_uid, user.pw_gid)
     record('begin')
+    record('imports', round((started - entered) * 1000))
+    # Linux CLOCK_MONOTONIC starts at guest boot. Omit implausible values
+    # on other hosts instead of exporting host uptime.
+    if 0 <= entered < 180:
+        record('prepython', round(entered * 1000))
     maps = Path('/proc/self/maps').read_text().splitlines()
     if os.sysconf('SC_PAGE_SIZE') != 4096 or not any(
             line.startswith('7ffffffff000-800000000000 r-xp ') and line.endswith('[sigpage]') for line in maps):

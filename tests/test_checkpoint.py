@@ -253,13 +253,29 @@ class Checkpoint(unittest.TestCase):
         self.assertTrue(self.saved.is_file())
         self.assertEqual(self.boot.inventory(self.image), json.loads(self.saved.read_text())['files'])
 
+    def test_criu_counts_only_its_own_native_entries(self):
+        proc = Mock(pid=13)
+        proc.wait.return_value = 0
+        with patch.object(self.boot.sp, 'Popen', return_value=nullcontext(proc)), \
+                patch.object(Path, 'read_text', return_value='header\n13 1 87\n37 1 119\n'):
+            self.assertTrue(self.boot.invoke(self.image, 'restore'))
+        self.assertIn('aot 87', self.boot.result.read_text())
+        self.assertRegex(self.boot.result.read_text(), r'childcpu [0-9]+')
+        proc.wait.side_effect = sp.TimeoutExpired('criu', 120)
+        with patch.object(self.boot.sp, 'Popen', return_value=nullcontext(proc)), \
+                self.assertRaises(sp.TimeoutExpired):
+            self.boot.invoke(self.image, 'restore')
+        proc.kill.assert_called_once()
+
     def test_report_excludes_raw_errors(self):
-        with patch.object(self.boot.sp, 'run') as command:
+        with patch.object(self.boot.sp, 'Popen') as command:
             def failure(args, **kwargs):
                 log = args[args.index('-o') + 1]
                 self.assertNotEqual(log.parent, self.image)
                 log.write_text('Error (test.c:42): Permission denied: private fixture')
-                return Mock(returncode=1)
+                proc = Mock(pid=13)
+                proc.wait.return_value = 1
+                return nullcontext(proc)
             command.side_effect = failure
             self.assertFalse(self.boot.invoke(self.image, 'dump'))
             self.assertEqual(command.call_args.kwargs['env']['CRIU_FAULT'], '135')
@@ -670,10 +686,10 @@ class GuestCheckpointReport(unittest.TestCase):
     def test_diagnostics_report_failure_without_raw_pty_data(self):
         data = (b'private prompt\r\n2 location initialized\r\n3 threads 11\n4 dump 1\n'
                 b'5 location criu/mem.c:88\n6 failure OSError 1\n7 exit -1\n'
-                b'8 unrelated input\n9 location secret\n10 done\n')
+                b'8 unrelated input\n9 location secret\n9 aot 72\n9 imports 250\n10 done\n')
         self.assertEqual(self.smoke.checkpoint_diagnostics(data),
                          ['2 location initialized', '3 threads 11', '4 dump 1',
-                          '5 location criu/mem.c:88', '6 failure OSError 1', '7 exit -1', '10 done'])
+                          '5 location criu/mem.c:88', '6 failure OSError 1', '7 exit -1', '9 aot 72', '9 imports 250', '10 done'])
 
     def test_only_complete_sanitized_sequences(self):
         smoke = self.smoke
