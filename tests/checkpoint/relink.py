@@ -17,7 +17,7 @@ KERNEL = 'fe61fdb134b185a392dc3267ddd1c707b3278bb143b7f653fa6680b8e18fbe42'
 ALPINE = 'f3f4bcb187ce510cfbb3e19262b4ff0bd3243ff59d09bc9424cb658e78b842d8'
 
 
-def relink(sdk, alpine, out):
+def relink(sdk, alpine, out, profile_check=False):
     if (link.validate(alpine / 'alpine.erofs', alpine / 'pack') != ALPINE
             or not all((alpine / 'pack' / name).is_file() for name in ('checkpoint-test', 'checkpoint-web'))):
         raise ValueError('Expected experimental Alpine from 50481590767')
@@ -34,6 +34,8 @@ def relink(sdk, alpine, out):
         raise ValueError('Unexpected overlay layout')
     files = {'reuse/' + name: (mode, (HERE / name).read_bytes())
              for name, mode in [('boot.py', 0o644), ('barrier.cjs', 0o644), ('bridge.py', 0o755)]}
+    if profile_check:
+        files['reuse/profile-check.cjs'] = (0o644, (HERE / 'profile-check.cjs').read_bytes())
     # Only populate a new experiment's upper layer. Never alter lower files,
     # a daily image, or any disk with a pre-existing checkpoint.
     install = b"""    test -x /lower/opt/checkpoint/criu || exit 1
@@ -58,5 +60,7 @@ if __name__ == '__main__':
     parser.add_argument('sdk', type=Path)
     parser.add_argument('alpine', type=Path)
     parser.add_argument('out', type=Path)
+    parser.add_argument('--profile-check', action='store_true',
+                        help='Seed and verify synthetic records on a dedicated offline test disk')
     args = parser.parse_args()
-    relink(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve())
+    relink(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), args.profile_check)

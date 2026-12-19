@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Reusable Web checkpoint test on a dedicated, empty guest disk. No user input."""
+"""Restore a clean Web template against the isolated guest’s persistent home."""
 from contextlib import contextmanager
 import hashlib
 import http.client
@@ -26,9 +26,9 @@ def record(*fields):
 
 
 def invoke(directory, action, *args):
-    logs = directory if action == 'dump' else base
+    logs = Path(tempfile.mkdtemp(prefix='checkpoint-log-', dir=result.parent))
     log = logs / (action + '.log')
-    cmd = [tool, action, '--no-default-config', '-v4', '-D', directory, '-o', log, *args]
+    cmd = [tool, action, '--no-default-config', '-v1', '-D', directory, '-o', log, *args]
     # CRIU 4.1.1's empty-range feature probe succeeds on UML, but scanning
     # the real mapping fails. Select its ordinary pagemap reader for dump.
     env = dict(os.environ)
@@ -104,7 +104,7 @@ def instance(command, home):
     user = pwd.getpwnam('dsh')
     env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
                SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
-               NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
+               DSH_TELEMETRY_DISABLED='1', NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
     with sp.Popen(command, env=env, start_new_session=True, cwd=home, user=user.pw_uid,
                   group=user.pw_gid, extra_groups=[], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
                   stderr=sp.DEVNULL) as child:
@@ -158,8 +158,8 @@ def prepare(command, home, image):
     return True
 
 
-def restore(image):
-    # Only the immutable template persists. Gate, broker, profile, proof and
+def restore(image, home):
+    # The template and user home persist separately. Gate, broker, proof and
     # attempt marker all belong to this boot's tmpfs.
     if not (image / 'saved').is_file():
         record('no image')
@@ -182,6 +182,13 @@ def restore(image):
     record('location', 'template-' + meta['template'])
     if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
         return False
+    # The template was made against a new tmpfs directory. Expose the
+    # persistent home only now, while the restored main thread is parked.
+    # This mountpoint has a root-owned parent, outside the broker's directory.
+    if sp.run(['mount', '-o', 'bind', '/home/dsh', home], timeout=10).returncode:
+        record('failure', 'HomeMount', 0)
+        return False
+    record('location', 'home')
     gate.touch(exist_ok=False)
     try:
         if not wait_for(route / 'after', timeout=90):
@@ -191,8 +198,20 @@ def restore(image):
     with open(os.open(route / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
         proof = src.read(65)
     ok = bool(re.fullmatch(rb'[0-9a-f]{64}', proof)) and proof == (image / 'proof').read_bytes()
-    record('proof', int(ok))
-    return ok and wait_for_web()
+    if not ok:
+        record('proof', 0)
+        return False
+    record('location', 'memory')
+    if not wait_for(route / 'profile', timeout=60):
+        record('failure', 'Profile', 0)
+        return False
+    with open(os.open(route / 'profile', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+        phase = src.read(10)
+    if not re.fullmatch(rb'[0-9]{1,9}', phase):
+        return False
+    record('location', 'profile-' + phase.decode())
+    record('proof', 1)
+    return wait_for_web()
 
 
 def run():
@@ -219,6 +238,11 @@ def run():
         record('loader failed')
         return
     record('loader ok')
+    if Path(__file__).with_name('profile-check.cjs').is_file():
+        # Never send the synthetic account's requests to an external service.
+        if sp.run(['/bin/busybox', 'route', 'del', 'default'], timeout=5).returncode:
+            record('failure', 'Offline', 0)
+            return
     web_experiment()
 
 
@@ -231,18 +255,21 @@ def reserve_pids(start):
 
 
 def web_experiment():
+    patch = result.parent / 'checkpoint-workspace.yml'
+    patch.write_text('- id: workspace-controller\n  config:\n    documentsDirectory: /home/dsh/Documents\n')
+    patch.chmod(0o644)
     command = ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
                '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
-               'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
+               'web', '--patch', str(patch), '--no-open', '--host', '10.0.2.15', '--port', '8080',
                '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
     image = base / 'web'
-    home = route / 'home'
+    home = result.parent / 'checkpoint-home'
     user = pwd.getpwnam('dsh')
     home.mkdir(mode=0o700)
     os.chown(home, user.pw_uid, user.pw_gid)
     record('web')
     if image.exists() or prepare(command, home, image):
-        restore(image)
+        restore(image, home)
     record('done')
 
 

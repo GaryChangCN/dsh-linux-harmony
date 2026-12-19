@@ -29,7 +29,8 @@ def checkpoint_events(data, saving):
     events = {}
     for line in data.splitlines():
         match = re.fullmatch(rb'(\d+) (location initialized|threads \d+|prepared|dump 0|saved|'
-                             rb'location template-[a-f0-9]{16}|restore 0|proof 1|http 401|done)', line)
+                             rb'location template-[a-f0-9]{16}|restore 0|location home|location memory|'
+                             rb'location profile-\d+|proof 1|http 401|done)', line)
         if match:
             tag = match[2].decode()
             if tag in events:
@@ -37,13 +38,14 @@ def checkpoint_events(data, saving):
             events[tag] = int(match[1])
     tags = list(events)
     if saving:
-        if len(tags) != 10 or not re.fullmatch(r'threads [1-9]\d+', tags[1]):
+        if len(tags) != 13 or not re.fullmatch(r'threads [1-9]\d+', tags[1]):
             raise RuntimeError('Missing initialized multithreaded checkpoint')
         if tags[:5] != ['location initialized', tags[1], 'prepared', 'dump 0', 'saved']:
             raise RuntimeError('Incomplete checkpoint save')
         tags = tags[5:]
-    if (len(tags) != 5 or not tags[0].startswith('location template-')
-            or tags[1:] != ['restore 0', 'proof 1', 'http 401', 'done']
+    if (len(tags) != 8 or not tags[0].startswith('location template-')
+            or tags[1:] != ['restore 0', 'location home', 'location memory', 'location profile-0',
+                           'proof 1', 'http 401', 'done']
             or list(events.values()) != sorted(events.values())):
         raise RuntimeError('Incomplete checkpoint restore')
     return events
