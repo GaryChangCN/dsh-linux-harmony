@@ -12,6 +12,8 @@ PersistentStorage.persistProp<boolean>('bundledDesktopPrepared', false);
 PersistentStorage.persistProp<string>('desktopPreparation', '');
 
 interface ImageManifest {
+  checkpointTest?: boolean;
+  checkpointWeb?: boolean;
   sha256?: string;
   size: number;
   allocated: number;
@@ -34,7 +36,9 @@ async function prepare(context: common.Context, selected: string, explicit: bool
   const bytes = await manager.getRawFileContent(directory + '/manifest.json');
   const manifest = JSON.parse(util.TextDecoder.create('UTF-8').decodeToString(bytes)) as ImageManifest;
   const resource = directory + '/' + immutableResource;
-  const final = context.filesDir + '/' + diskName;
+  const image = manifest.checkpointWeb ? 'harmosail-vm-dsh-checkpoint-web-' + (manifest.sha256 ?? '').slice(0, 12) + '.erofs' :
+    manifest.checkpointTest ? 'harmosail-vm-dsh-checkpoint-v2.erofs' : diskName;
+  const final = context.filesDir + '/' + image;
   let needsUpdate = !fileIo.accessSync(final);
   const stamp = final + '.sha256';
   if (!needsUpdate && manifest.sha256 && /^[a-f0-9]{64}$/.test(manifest.sha256)) {
@@ -78,9 +82,9 @@ async function prepare(context: common.Context, selected: string, explicit: bool
       if (fileIo.accessSync(temporary)) await fileIo.unlink(temporary);
     }
   }
-  AppStorage.setOrCreate<string>('umlBootDisk', diskName);
+  AppStorage.setOrCreate<string>('umlBootDisk', image);
   AppStorage.set<boolean>('bundledDesktopPrepared', true);
-  return diskName;
+  return image;
 }
 
 function thisWriteStamp(path: string, digest: string): void {

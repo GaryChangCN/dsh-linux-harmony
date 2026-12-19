@@ -1,0 +1,99 @@
+diff --git a/arch/um/kernel/signal.c b/arch/um/kernel/signal.c
+--- a/arch/um/kernel/signal.c
++++ b/arch/um/kernel/signal.c
+@@ -77,26 +77,4 @@
+ 		singlestep = 1;
+ 
+-	/* Did we come from a system call? */
+-	if (PT_REGS_SYSCALL_NR(regs) >= 0) {
+-		/* If so, check system call restarting.. */
+-		switch (PT_REGS_SYSCALL_RET(regs)) {
+-		case -ERESTART_RESTARTBLOCK:
+-		case -ERESTARTNOHAND:
+-			PT_REGS_SYSCALL_RET(regs) = -EINTR;
+-			break;
+-
+-		case -ERESTARTSYS:
+-			if (!(ksig->ka.sa.sa_flags & SA_RESTART)) {
+-				PT_REGS_SYSCALL_RET(regs) = -EINTR;
+-				break;
+-			}
+-			fallthrough;
+-		case -ERESTARTNOINTR:
+-			PT_REGS_RESTART_SYSCALL(regs);
+-			PT_REGS_RESTORE_SYSCALL_NR(regs);
+-			break;
+-		}
+-	}
+-
+ 	sp = user_stack_pointer(regs);
+ 	if ((ksig->ka.sa.sa_flags & SA_ONSTACK) && (sas_ss_flags(sp) == 0))
+@@ -116,35 +94,46 @@
+ {
+ 	struct ksignal ksig;
+-	int handled_sig = 0;
++	unsigned long resume_pc = PT_REGS_IP(regs);
++	unsigned long restart_pc = 0;
++	long result = PT_REGS_SYSCALL_RET(regs);
++	bool restarting = false;
++	bool handled = false;
+ 
+-	while (get_signal(&ksig)) {
+-		handled_sig = 1;
+-		/* Whee!  Actually deliver the signal.  */
+-		handle_signal(&ksig, regs);
+-	}
+-
+-	/* Did we come from a system call? */
+-	if (!handled_sig && (PT_REGS_SYSCALL_NR(regs) >= 0)) {
+-		/* Restart the system call - no handlers present */
+-		switch (PT_REGS_SYSCALL_RET(regs)) {
++	/*
++	 * ARM64 UML only. As in arm64 arch_do_signal_or_restart(), prepare
++	 * the interrupted call before get_signal(). A stopped thread must
++	 * already have a valid return PC and x0, even if its execution
++	 * context changes while stopped. Never rewind a replacement PC.
++	 */
++	if (PT_REGS_SYSCALL_NR(regs) >= 0) {
++		PT_REGS_SYSCALL_NR(regs) = -1;
++		switch (result) {
+ 		case -ERESTARTNOHAND:
+ 		case -ERESTARTSYS:
+ 		case -ERESTARTNOINTR:
+-			PT_REGS_RESTORE_SYSCALL_NR(regs);
++		case -ERESTART_RESTARTBLOCK:
+ 			PT_REGS_RESTART_SYSCALL(regs);
+-			break;
+-		case -ERESTART_RESTARTBLOCK:
+-			PT_REGS_ORIG_SYSCALL(regs) =
+-				PT_REGS_RESTART_SYSCALL_NR(regs);
+-			PT_REGS_RESTART_SYSCALL(regs);
++			restart_pc = PT_REGS_IP(regs);
++			restarting = true;
+ 			break;
+ 		}
+ 	}
+ 
+-	/*
+-	 * if there's no signal to deliver, we just put the saved sigmask
+-	 * back
+-	 */
+-	if (!handled_sig)
++	while (get_signal(&ksig)) {
++		if (restarting && PT_REGS_IP(regs) == restart_pc &&
++		    (result == -ERESTARTNOHAND || result == -ERESTART_RESTARTBLOCK ||
++		     (result == -ERESTARTSYS && !(ksig.ka.sa.sa_flags & SA_RESTART)))) {
++			PT_REGS_SYSCALL_RET(regs) = -EINTR;
++			PT_REGS_IP(regs) = resume_pc;
++		}
++		restarting = false;
++		handled = true;
++		handle_signal(&ksig, regs);
++	}
++
++	if (restarting && result == -ERESTART_RESTARTBLOCK &&
++	    PT_REGS_IP(regs) == restart_pc)
++		PT_REGS_ORIG_SYSCALL(regs) = PT_REGS_RESTART_SYSCALL_NR(regs);
++	if (!handled)
+ 		restore_saved_sigmask();
+ }
