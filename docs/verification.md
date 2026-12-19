@@ -68,6 +68,10 @@ python3 scripts/build.py --runtime .work/linked-reuse/runtime.zip
 - 强停重开 `profile-2` 核对账号记录、配置、工作区成员关系、文件和双方消息，追加一条消息、修改文件与字号并删除模拟授权。
 - 再次重开 `profile-3` 及以后必须保持退出状态、字号 16、修改后的文件及三条消息。每次核对阶段递增，防止重建数据冒充恢复。实际账号在线可用性需另行验证。
 
+测普通重开时，先在上述离线实验盘完成 `profile-3`，再在来宾终端执行 `touch /home/dsh/.dsh/.checkpoint-timing`。连续强停重开五次，核对同一模板及 `profile-0`。此时仍会读取当前账号、设置和存储，只跳过合成记录的读写断言。将标记改名后再重开，确认 `profile-4` 及原有数据。计时样本和校验样本分别统计，不能把只返回 HTML 或仍在加载的页面算作输入框可用。
+
+`location configured-N` 和 `location reloaded-N` 的后缀为从内存证明文件写完到配置生效、存储重载结束的累计毫秒数。出现 `location theme-N` 表示只更新了主题插件。后缀来自同次引导的临时文件时间，仅用于定位瓶颈。行首时间是控制程序采集标记时的时间。
+
 1. 在新实验盘首次启动后，读取终端的 `/run/checkpoint-status`，确认依次出现 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`location template-…`、`restore 0`、`location home`、`location memory`、`location profile-N`、`proof 1`、`http 401`、`done`。确认对话页有输入控件。记录模板编号和运行页耗时。
 2. 明确指定授权设备，强停应用，确认旧宿主消失，再打开并确认进程更换。每次核对同一模板编号以及完整的恢复、内存证明、HTTP 和页面结果。检查不再出现初始化、保存和备用进程报告。连续至少五次，无需等待后台准备。额外测试可在启动中强停，确认下一次仍恢复原模板。
 3. 记录来宾脚本、应用页面和自动化观察三种不同计时口径。保留实验盘，覆盖装回原日常版，核对首页和设备设置。

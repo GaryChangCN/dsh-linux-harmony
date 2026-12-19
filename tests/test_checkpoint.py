@@ -128,6 +128,26 @@ class Checkpoint(unittest.TestCase):
             mount.assert_called_with(['mount', '-o', 'bind', '/home/dsh', self.home], timeout=10)
         self.assertEqual(original, {f.name: f.read_bytes() for f in self.image.iterdir()})
 
+    def test_profile_timings_only_report_known_relative_markers(self):
+        route = self.boot.route
+        def restore(*args):
+            (route/'after').write_bytes(b'a'*64)
+            (route/'profile').write_text('0')
+            os.utime(route/'after', (100, 100))
+            for name, stamp in [('configured', 101), ('reloaded', 103), ('private', 101), ('theme', 99)]:
+                (route/name).mkdir()
+                os.utime(route/name, (stamp, stamp))
+            return True
+
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'invoke', side_effect=restore), \
+                patch.object(self.boot, 'wait_for_web', return_value=True):
+            self.assertTrue(self.boot.restore(self.image, self.home))
+        events = [row.partition(' ')[2] for row in self.boot.result.read_text().splitlines()]
+        self.assertEqual(events[3:], ['location configured-1000', 'location reloaded-3000',
+                                      'location profile-0', 'proof 1'])
+
     def test_failed_restore_leaves_image_and_gate_closed(self):
         with patch.object(Path, 'is_socket', return_value=True), \
                 patch.object(self.boot, 'invoke', return_value=False):
@@ -266,10 +286,18 @@ class WebRelay(unittest.TestCase):
 
             for n, stage in enumerate(stages):
                 check = root/'profile-check.cjs'
-                if stage:
+                timing = profile/'.dsh/.checkpoint-timing'
+                if stage or (not corrupt and n == 3):
                     shutil.copyfile(fixture/check.name, check)
                 else:
                     check.unlink(missing_ok=True)
+                if not corrupt and n == 3:
+                    timing.touch()
+                elif timing.exists():
+                    timing.unlink()
+                if stage == 4:
+                    # A global overlay must force full recomposition.
+                    (profile/'.dsh/cordis.patch.yml').write_text('[]\n')
                 route.mkdir()
                 home.mkdir()
                 proc = sp.Popen(command, env=env, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -300,6 +328,8 @@ class WebRelay(unittest.TestCase):
                         return
                     wait_for('profile')
                     self.assertEqual((route/'profile').read_text(), str(stage))
+                    self.assertTrue((route/'configured').is_dir() and (route/'reloaded').is_dir())
+                    self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4)
                     if not stage:
                         wait_for('connected')
                         client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)

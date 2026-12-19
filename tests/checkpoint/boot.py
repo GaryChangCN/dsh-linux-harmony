@@ -209,6 +209,13 @@ def restore(image, home):
         phase = src.read(10)
     if not re.fullmatch(rb'[0-9]{1,9}', phase):
         return False
+    # Report only intervals from fixed tmpfs markers, not paths or wall time.
+    start = (route / 'after').lstat().st_mtime_ns
+    for name in ('theme', 'configured', 'reloaded'):
+        if (route / name).is_dir():
+            delta = ((route / name).lstat().st_mtime_ns - start) // 1_000_000
+            if 0 <= delta <= 60_000:
+                record('location', f'{name}-{delta}')
     record('location', 'profile-' + phase.decode())
     record('proof', 1)
     return wait_for_web()
