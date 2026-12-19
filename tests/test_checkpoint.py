@@ -381,10 +381,34 @@ class InterruptedWaits(unittest.TestCase):
 
 
 class GuestCheckpointReport(unittest.TestCase):
-    def test_only_complete_sanitized_sequences(self):
+    def setUp(self):
         spec = importlib.util.spec_from_file_location('smoke', Path(__file__).with_name('guest-smoke.py'))
         smoke = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(smoke)
+        self.smoke = smoke
+
+    def test_private_copy_is_shared_only_between_test_boots(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root/'alpine.erofs'
+            image.write_bytes(b'fixture')
+            image.chmod(0o444)
+            checked = []
+            def run(runner, library, disk, sample, timings, checkpoint):
+                self.assertTrue(checkpoint)
+                self.assertFalse(disk.samefile(image))
+                self.assertEqual(disk.read_bytes(), b'fixture')
+                checked.append(disk)
+                return sample
+            args = ['smoke', 'runner', 'library', str(image), str(root/'report'), '--checkpoint']
+            with patch.object(self.smoke.sys, 'argv', args), patch.object(self.smoke, 'boot', run):
+                self.smoke.main()
+            self.assertEqual(checked, [checked[0]] * 3)
+            self.assertFalse(checked[0].exists())
+            self.assertEqual(image.read_bytes(), b'fixture')
+
+    def test_only_complete_sanitized_sequences(self):
+        smoke = self.smoke
         saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n5 done\n'
         restored = b'1 restore 0\r\n2 proof 1\r\n3 http 401\r\n4 done\r\n'
         self.assertEqual(smoke.checkpoint_events(saved, True)['saved'], 4)

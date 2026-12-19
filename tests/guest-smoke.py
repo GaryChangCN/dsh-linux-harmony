@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -177,7 +178,9 @@ def main():
     if sys.argv[5:] == ['--checkpoint']:
         with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
             disk = Path(tmp)/'harmosail-vm-dsh-checkpoint.erofs'
-            os.link(image, disk)
+            # mkfs.erofs runs as root for the checkpoint image. Do not rely
+            # on permission to hardlink its output from an unprivileged job.
+            shutil.copyfile(image, disk)
             previous = None
             for sample in ('prepare', 'resume1', 'resume2'):
                 try:
