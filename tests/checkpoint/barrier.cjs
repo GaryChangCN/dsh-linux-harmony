@@ -194,7 +194,11 @@ async function resume(server, host) {
     phase = await require('./profile-check.cjs')(context, '/home/dsh/Documents')
   }
   const address = activate()
-  fs.writeFileSync(route + 'profile', String(phase), { flag: 'wx' })
+  // boot.py reads the first visible file immediately. Publish only a
+  // complete phase, without replacing a marker from another attempt.
+  fs.writeFileSync(route + 'profile.tmp', String(phase), { flag: 'wx' })
+  fs.linkSync(route + 'profile.tmp', route + 'profile')
+  fs.unlinkSync(route + 'profile.tmp')
   if (!/^http:\/\/127\.0\.0\.1:8080\/\?token=[\w-]{43}$/.test(address)) process.exit(1)
   listen.call(server, 8080, host, () => {
     mark('listening')
