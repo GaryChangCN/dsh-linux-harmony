@@ -14,6 +14,7 @@ PersistentStorage.persistProp<string>('desktopPreparation', '');
 interface ImageManifest {
   checkpointTest?: boolean;
   checkpointWeb?: boolean;
+  checkpointBeta?: boolean;
   checkpointRevision?: string;
   sha256?: string;
   size: number;
@@ -44,7 +45,14 @@ async function prepare(context: common.Context, selected: string, explicit: bool
     }
     revision = manifest.checkpointRevision.slice(0, 12) + '-';
   }
-  const image = manifest.checkpointWeb ? 'harmosail-vm-dsh-checkpoint-web-' + revision + (manifest.sha256 ?? '').slice(0, 12) + '.erofs' :
+  // Beta upgrades share a writable home. Neither the daily overlay nor a
+  // synthetic checkpoint disk can be mounted under this name.
+  if (manifest.checkpointBeta !== undefined && (manifest.checkpointBeta !== true ||
+    !revision || !/^[a-f0-9]{64}$/.test(manifest.sha256 ?? ''))) {
+    throw new Error('Beta 镜像版本无效');
+  }
+  const image = manifest.checkpointBeta ? 'harmosail-vm-dsh-beta-v1.erofs' :
+    manifest.checkpointWeb ? 'harmosail-vm-dsh-checkpoint-web-' + revision + (manifest.sha256 ?? '').slice(0, 12) + '.erofs' :
     manifest.checkpointTest ? 'harmosail-vm-dsh-checkpoint-v2.erofs' : diskName;
   const final = context.filesDir + '/' + image;
   let needsUpdate = !fileIo.accessSync(final);

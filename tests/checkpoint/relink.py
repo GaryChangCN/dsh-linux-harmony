@@ -18,8 +18,11 @@ ALPINE = 'f3f4bcb187ce510cfbb3e19262b4ff0bd3243ff59d09bc9424cb658e78b842d8'
 ALPINE_CRIU = '9e36b0d8bec257ef09cf6b7b89aedcaf8bb9cc9b1483b333acae968d2d1a8b2d'
 
 
-def relink(sdk, alpine, out, profile_check=False):
-    if (link.validate(alpine / 'alpine.erofs', alpine / 'pack') not in (ALPINE, ALPINE_CRIU)
+def relink(sdk, alpine, out, profile_check=False, beta=False):
+    if beta and profile_check:
+        raise ValueError('Synthetic fixtures cannot be used in network Beta builds')
+    image_id = link.validate(alpine / 'alpine.erofs', alpine / 'pack')
+    if (image_id not in (ALPINE, ALPINE_CRIU)
             or not all((alpine / 'pack' / name).is_file() for name in ('checkpoint-test', 'checkpoint-web'))):
         raise ValueError('Expected experimental Alpine from 50481590767 or 50509649806')
     kernel = (sdk / 'kernel.o').read_bytes()
@@ -52,6 +55,33 @@ def relink(sdk, alpine, out, profile_check=False):
         echo ready >/state/reuse-installed || exit 1
     fi
 """
+    if beta:
+        # Install only versioned system files, never a user directory. An
+        # interrupted package update retries before the next switch_root.
+        files['reuse/beta'] = (0o644, (image_id + '\n').encode())
+        revision_files = hashlib.sha256()
+        for name, (_, data) in sorted(files.items()):
+            revision_files.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
+        files['beta-version'] = (0o644, revision_files.hexdigest().encode() + b'\n')
+        install = b"""    test -x /lower/opt/checkpoint/criu || exit 1
+    test ! -e /newroot/opt/checkpoint/profile-check.cjs || exit 1
+    test ! -e /state/reuse-installed || exit 1
+    if [ ! -f /state/dsh-beta-version ] || [ "$(cat /beta-version)" != "$(cat /state/dsh-beta-version)" ]; then
+        echo updating >/state/dsh-beta-version || exit 1
+        sync
+        for src in /reuse/* /session_agent.py /dsh_service.py /checkpoint-init; do
+            case "$src" in
+                /reuse/*) dst=/newroot/opt/checkpoint/${src##*/} ;;
+                /checkpoint-init) dst=/newroot/sbin/init ;;
+                *) dst=/newroot/opt/dsh/${src##*/} ;;
+            esac
+            cp "$src" "$dst" || exit 1
+        done
+        sync
+        cp /beta-version /state/dsh-beta-version || exit 1
+        sync
+    fi
+"""
     files['init'] = (0o755, init.replace(anchor, install + anchor))
     updated = helpers['write_cpio'](helpers['overlay'](entries, files))
     revision = hashlib.sha256(updated).hexdigest()
@@ -59,7 +89,7 @@ def relink(sdk, alpine, out, profile_check=False):
         copy = Path(temp) / 'sdk'
         shutil.copytree(sdk, copy, symlinks=True)
         (copy / 'kernel.o').write_bytes(helpers['replace_ramdisk'](kernel, archive, updated))
-        link.link(copy, alpine, out, checkpoint_revision=revision)
+        link.link(copy, alpine, out, checkpoint_revision=revision, checkpoint_beta=beta)
 
 
 if __name__ == '__main__':
@@ -67,7 +97,9 @@ if __name__ == '__main__':
     parser.add_argument('sdk', type=Path)
     parser.add_argument('alpine', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('--profile-check', action='store_true',
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument('--beta', action='store_true', help='Network Beta with its own persistent disk')
+    variant.add_argument('--profile-check', action='store_true',
                         help='Seed and verify synthetic records on a dedicated offline test disk')
     args = parser.parse_args()
-    relink(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), args.profile_check)
+    relink(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve(), args.profile_check, args.beta)

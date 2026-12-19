@@ -17,6 +17,8 @@ result = Path('/run/checkpoint-status')
 gate = Path('/run/checkpoint-release')
 route = Path('/run/checkpoint-web')
 tool = '/opt/checkpoint/criu'
+beta = Path(__file__).with_name('beta').is_file()
+profile_check = Path(__file__).with_name('profile-check.cjs').is_file()
 started = time.monotonic()
 
 
@@ -103,6 +105,8 @@ def wait_for(path, proc=None, timeout=30):
     while time.monotonic() < until:
         if path.is_file():
             return True
+        if beta and path == route / 'profile' and os.path.lexists(route / 'profile-error'):
+            return False
         if proc and proc.poll() is not None:
             record('exit', proc.returncode)
             return False
@@ -182,12 +186,18 @@ def instance(command, home):
 
 
 def binding():
-    # The host already separates disks by EROFS digest. Bind the template
-    # to this guest kernel build and the installed experimental preload too.
+    # The Beta home survives upgrades. Never reuse a template made with
+    # another root filesystem, kernel build or preload.
     digest = hashlib.sha256()
     for path in (Path('/proc/version'), Path(__file__), Path(__file__).with_name('barrier.cjs')):
         digest.update(path.read_bytes())
+    if beta:
+        digest.update(Path(__file__).with_name('beta').read_bytes())
     return digest.hexdigest()
+
+
+def template():
+    return base / ('web-' + binding() if beta else 'web')
 
 
 def inventory(image):
@@ -266,8 +276,18 @@ def restore(image, home):
         return False
     record('location', 'template-' + meta['template'])
     prefetch_pages(image, meta['files'])
-    if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
+    options = ['-d', '--shell-job', '--file-locks']
+    if beta:
+        options.extend(['--pidfile', result.parent / 'checkpoint-pid'])
+    if not invoke(image, 'restore', *options):
         return False
+    if beta:
+        # Require a usable supervisor PID before exposing the real home.
+        # The unprivileged relay needs read access on service restarts.
+        pidfile = result.parent / 'checkpoint-pid'
+        if int(pidfile.read_text()) < 2:
+            return False
+        pidfile.chmod(0o644)
     for _ in range(200):
         if broker.is_socket():
             break
@@ -361,17 +381,17 @@ def run():
         return
     # The first save probes the loader. Reopens run the same binary
     # directly and still require a successful restore and memory proof.
-    if not (base / 'web').exists():
+    if not template().exists():
         if run_tool([tool, '--version'], 15)[1]:
             record('loader failed')
             return
         record('loader ok')
-    if Path(__file__).with_name('profile-check.cjs').is_file():
+    if profile_check:
         # Never send the synthetic account's requests to an external service.
         if run_tool(['/bin/busybox', 'route', 'del', 'default'], 5)[1]:
             record('failure', 'Offline', 0)
             return
-    web_experiment()
+    return web_experiment()
 
 
 def reserve_pids(start):
@@ -382,27 +402,94 @@ def reserve_pids(start):
         record('pid allocation', err.errno)
 
 
-def web_experiment():
+def workspace_patch():
     patch = result.parent / 'checkpoint-workspace.yml'
-    patch.write_text('- id: workspace-controller\n  config:\n    documentsDirectory: /home/dsh/Documents\n')
+    with patch.open('x') as out:
+        out.write('- id: workspace-controller\n  config:\n    documentsDirectory: /home/dsh/Documents\n')
     patch.chmod(0o644)
+    return patch
+
+
+def web_experiment():
+    patch = workspace_patch()
     command = ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
                '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
                'web', '--patch', str(patch), '--no-open', '--host', '10.0.2.15', '--port', '8080',
                '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
-    image = base / 'web'
+    # A package update may change the kernel or preload. Only the blank
+    # template is versioned. The persistent user home never changes.
+    image = template()
     home = result.parent / 'checkpoint-home'
     user = pwd.getpwnam('dsh')
     home.mkdir(mode=0o700)
     os.chown(home, user.pw_uid, user.pw_gid)
     record('web')
-    if image.exists() or prepare(command, home, image):
-        restore(image, home)
+    if beta and os.path.lexists('/home/dsh/.dsh/.disable-checkpoint'):
+        record('location', 'disabled')
+        return False
+    return (image.exists() or prepare(command, home, image)) and restore(image, home)
+
+
+def stop_restored():
+    # Never signal a PID supplied by the terminal user. CRIU writes its
+    # pidfile in the root-owned tmpfs. Check the exact restored process
+    # before asking it to exit, and never launch a second writer on timeout.
+    pidfile = result.parent / 'checkpoint-pid'
+    try:
+        pid = int(pidfile.read_text())
+    except FileNotFoundError:
+        return not os.path.lexists(route / 'after')
+    if pid < 2:
+        return False
+    import signal
+    proc = Path('/proc') / str(pid)
+    try:
+        argv = (proc/'cmdline').read_bytes().split(b'\0')
+        if (proc.stat().st_uid != pwd.getpwnam('dsh').pw_uid or
+                argv[:2] != [b'/usr/bin/node', b'--require=/opt/checkpoint/barrier.cjs']):
+            return False
+        os.kill(pid, signal.SIGTERM)
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    for _ in range(100):
+        if not proc.exists():
+            return True
+        time.sleep(.05)
+    return False
+
+
+def allow_cold():
+    if not beta or profile_check:
+        return False
+    if not stop_restored():
+        record('failure', 'StillRunning', 0)
+        return False
+    # A rejected profile must not be replaced by fresh defaults. Report it
+    # separately from an unusable snapshot or a lost HTTP listener.
+    if os.path.lexists(route / 'profile-error'):
+        record('failure', 'ProfileRejected', 0)
+        return False
+    if not (result.parent / 'checkpoint-workspace.yml').is_file():
+        workspace_patch()
+    return True
+
+
+def main():
+    ok = False
+    try:
+        if beta and profile_check:
+            raise RuntimeError('conflicting build modes')
+        ok = run()
+    except Exception as error:
+        record('failure', type(error).__name__, getattr(error, 'errno', 0) or 0)
+    if not ok and beta:
+        try:
+            if allow_cold():
+                record('cold')
+        except (OSError, ValueError, KeyError):
+            record('failure', 'Cleanup', 0)
     record('done')
 
 
 if __name__ == '__main__':
-    try:
-        run()
-    except Exception as error:
-        record('failure', type(error).__name__, getattr(error, 'errno', 0))
+    main()

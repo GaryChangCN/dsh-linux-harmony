@@ -23,7 +23,7 @@ def validate(image, pack):
     return release['system_sha256']
 
 
-def link(sdk, alpine, output, wide=True, *, checkpoint_revision=None):
+def link(sdk, alpine, output, wide=True, *, checkpoint_revision=None, checkpoint_beta=False):
     pack = alpine/'pack'
     image = alpine/'alpine.erofs'
     sha = validate(image, pack)
@@ -56,6 +56,13 @@ def link(sdk, alpine, output, wide=True, *, checkpoint_revision=None):
         stored_sha = digest(data)
     size = image.stat().st_size
     metadata = {}
+    if (pack/'checkpoint-beta').is_file():
+        checkpoint_beta = True
+        checkpoint_revision = sha
+    if checkpoint_beta:
+        if not checkpoint_revision or not (pack/'checkpoint-test').is_file():
+            raise ValueError('Beta requires an isolated, revision-bound Web runtime')
+        metadata['checkpointBeta'] = True
     if checkpoint_revision:
         if not (pack/'checkpoint-web').is_file():
             raise ValueError('Expected an isolated Web experiment')

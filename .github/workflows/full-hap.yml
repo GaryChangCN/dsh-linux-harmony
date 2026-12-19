@@ -12,6 +12,10 @@ on:
         description: Build a disposable guest checkpoint test kernel or Alpine fixture
         type: boolean
         default: false
+      beta:
+        description: Exercise network Beta restore, cold fallback and recovery (requires checkpoint and all)
+        type: boolean
+        default: false
       compare_cache:
         description: Compare 512 and 16384 AOT page cache slots in the full guest
         type: boolean
@@ -27,6 +31,9 @@ jobs:
     env:
       HARMOSAIL_DUAL_CPU: '1'
     steps:
+      - name: Check Beta build inputs
+        if: inputs.beta && (!inputs.checkpoint || inputs.component != 'all' || inputs.compare_cache)
+        run: exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           submodules: true
@@ -101,7 +108,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           root="$RUNNER_TEMP/image/root"
           sudo bash tests/checkpoint/install.sh "$root"
-          if [[ "${{ inputs.component }}" == all ]]; then
+          if [[ "${{ inputs.beta }}" == true ]]; then
+            printf '%s\n' "$GITHUB_SHA" | sudo tee "$root/opt/checkpoint/beta" >/dev/null
+          elif [[ "${{ inputs.component }}" == all ]]; then
             sudo install -m644 tests/checkpoint/profile-check.cjs "$root/opt/checkpoint/"
           fi
           sudo mkfs.erofs --quiet -zlz4 "$RUNNER_TEMP/image/test.erofs" "$root"
@@ -129,7 +138,11 @@ jobs:
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
       - name: Identify the disposable disk
         if: inputs.checkpoint && (inputs.component == 'alpine' || inputs.component == 'all')
-        run: sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test" "$RUNNER_TEMP/image/pack/checkpoint-web"
+        run: |
+          sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test" "$RUNNER_TEMP/image/pack/checkpoint-web"
+          if [[ "${{ inputs.beta }}" == true ]]; then
+            sudo touch "$RUNNER_TEMP/image/pack/checkpoint-beta"
+          fi
       - name: Seal image and signed-page inputs
         if: inputs.component == 'alpine' || inputs.component == 'all'
         run: bash scripts/seal.sh alpine -C "$RUNNER_TEMP/image" alpine.erofs pack
@@ -153,7 +166,11 @@ jobs:
           variants=()
           if [[ "${{ inputs.checkpoint }}" == true ]]; then
             python3 scripts/engine.py "$u/artifact/full/sdk" "$lib"
-            variants+=(--checkpoint-profile)
+            if [[ "${{ inputs.beta }}" == true ]]; then
+              variants+=(--checkpoint-beta)
+            else
+              variants+=(--checkpoint-profile)
+            fi
           elif [[ "${{ inputs.compare_cache }}" == true ]]; then
             python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
             wide="$RUNNER_TEMP/wide/libharmosail_linux.so"

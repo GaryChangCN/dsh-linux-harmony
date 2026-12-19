@@ -223,7 +223,12 @@ async function resume(server, host) {
     if (++polls > 2000000) process.exit(1)
   }
   prove('after')
-  await reload(files, storage)
+  try {
+    await reload(files, storage)
+  } catch (error) {
+    mark('profile-error')
+    throw error
+  }
   mark('reloaded')
   let phase = 0
   if (fs.existsSync(__dirname + '/profile-check.cjs') &&

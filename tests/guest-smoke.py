@@ -55,7 +55,7 @@ def checkpoint_events(data, saving, phase=0):
 PROFILE_PHASES = (1, 2, 3, 0, 0, 0, 0, 0, 4)
 
 
-def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next_phase=None):
+def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next_phase=None, beta=False):
     env = dict(os.environ, HARMOSAIL_DATA_DIR=str(disk.parent), HARMOSAIL_TEST_STARTER=disk.name,
                HARMOSAIL_TEST_MAX_RAM='1', LD_LIBRARY_PATH=str(library.parent)+':'+str(runner.parent))
     record = timings[sample] = {}
@@ -132,7 +132,7 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
             prefix = 'restart_' if restart else ''
             sent = time.monotonic()
             send('restart_dsh' if restart else 'start_dsh', 'dsh')
-            ready = wait('dsh', 210)
+            ready = wait('dsh', 430 if beta else 210)
             record[prefix+'node_entries'] = ready.get('aotEntries', -1)
             record[prefix+'aot_tasks'] = ready.get('aotTasks', -1)
             url = ready['url']
@@ -164,6 +164,26 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
                     raise
                 send('open')
                 wait('opened', 30)
+                if beta:
+                    # This fresh CI disk never contains an account or a model
+                    # secret. Only the guest's own local listener is contacted.
+                    command('test -f /opt/checkpoint/beta && test ! -e /opt/checkpoint/profile-check.cjs')
+                    flag = '/home/dsh/.dsh/.disable-checkpoint'
+                    fixture = '/home/dsh/Documents/beta-preserved.txt'
+                    if sample == 'prepare':
+                        command(f'test ! -e {fixture} && echo preserved >{fixture} && sync')
+                    else:
+                        command(f'test "$(cat {fixture})" = preserved')
+                    if sample == 'resume1':
+                        command(f'touch {flag} && sync')
+                    if sample == 'resume2':
+                        command("grep -Eq '^[0-9]+ cold$' /run/checkpoint-status && "
+                                "! grep -Eq '^[0-9]+ restore ' /run/checkpoint-status")
+                        command(f'mv {flag} {flag}.finished && sync')
+                        record['cold_verified'] = True
+                        return token
+                    record['status'] = checkpoint_status('status', sample == 'prepare')
+                    return token
                 record['status'] = checkpoint_status('status', sample == 'prepare')
                 command('test ! -e /run/checkpoint-next')
                 marker = '/home/dsh/.dsh/.checkpoint-timing'
@@ -227,8 +247,9 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
 def main():
     runner, library, image, report = (Path(x).resolve() for x in sys.argv[1:5])
     timings = {}
-    if sys.argv[5:] in (['--checkpoint'], ['--checkpoint-profile']):
-        phases = PROFILE_PHASES if sys.argv[5] == '--checkpoint-profile' else (0,) * 6
+    if sys.argv[5:] in (['--checkpoint'], ['--checkpoint-profile'], ['--checkpoint-beta']):
+        beta = sys.argv[5] == '--checkpoint-beta'
+        phases = PROFILE_PHASES if sys.argv[5] == '--checkpoint-profile' else (0,) * (4 if beta else 6)
         with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
             disk = Path(tmp)/'harmosail-vm-dsh-checkpoint.erofs'
             # mkfs.erofs runs as root for the checkpoint image. Do not rely
@@ -241,10 +262,14 @@ def main():
                 next_phase = phases[i + 1] if i + 1 < len(phases) else None
                 try:
                     current = boot(runner, library, disk, sample, timings, checkpoint=True,
-                                   phase=phase, next_phase=next_phase)
+                                   phase=phase, next_phase=next_phase, beta=beta)
                     if not current or current in tokens:
                         raise RuntimeError('Expected a new DSH launch token')
                     tokens.add(current)
+                    if beta and sample == 'resume2':
+                        if not timings[sample].get('cold_verified'):
+                            raise RuntimeError('Cold fallback not verified')
+                        continue
                     marker, = [k for k in timings[sample]['status'] if k.startswith('location template-')]
                     if template is not None and template != marker:
                         raise RuntimeError('Checkpoint was replaced')

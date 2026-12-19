@@ -99,7 +99,9 @@ class DshService:
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                             start_new_session=True, env=dict(os.environ, NO_COLOR='1'))
             os.set_blocking(self.process.stdout.fileno(), False)
-            self.deadline = time.monotonic() + 180
+            # A Beta restore can fall back to one complete cold launch.
+            beta = cmd[0] == '/opt/checkpoint/bridge.py' and os.path.isfile('/opt/checkpoint/beta')
+            self.deadline = time.monotonic() + (420 if beta else 180)
             self.status('starting')
         except OSError as exc:
             self.reason = 'spawn_' + str(exc.errno)

@@ -727,8 +727,9 @@ class GuestCheckpointReport(unittest.TestCase):
             image = root/'alpine.erofs'
             image.write_bytes(b'fixture')
             phases = []
-            def run(runner, library, disk, sample, timings, checkpoint, phase, next_phase):
+            def run(runner, library, disk, sample, timings, checkpoint, phase, next_phase, beta):
                 self.assertTrue(checkpoint)
+                self.assertFalse(beta)
                 phases.append((phase, next_phase))
                 timings[sample] = {'status': {'location template-0123456789abcdef': 5}}
                 return sample
@@ -737,6 +738,26 @@ class GuestCheckpointReport(unittest.TestCase):
                 self.smoke.main()
             expected = [1, 2, 3, 0, 0, 0, 0, 0, 4]
             self.assertEqual(phases, list(zip(expected, expected[1:] + [None])))
+
+    def test_beta_requires_cold_and_reuses_template_afterwards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root/'alpine.erofs'
+            image.write_bytes(b'fixture')
+            def run(runner, library, disk, sample, timings, checkpoint, phase, next_phase, beta):
+                self.assertTrue(checkpoint and beta)
+                self.assertEqual(phase, 0)
+                timings[sample] = ({'cold_verified': cold} if sample == 'resume2' else
+                                   {'status': {'location template-0123456789abcdef': 5}})
+                return sample
+            args = ['smoke', 'runner', 'library', str(image), str(root/'report'), '--checkpoint-beta']
+            with patch.object(self.smoke.sys, 'argv', args), patch.object(self.smoke, 'boot', run):
+                cold = False
+                with self.assertRaisesRegex(RuntimeError, 'Cold fallback'):
+                    self.smoke.main()
+                cold = True
+                self.smoke.main()
+                self.assertIn('resume3', (root/'report').read_text())
 
     def check_rejected_sequence(self, rotate):
         with tempfile.TemporaryDirectory() as temp:
