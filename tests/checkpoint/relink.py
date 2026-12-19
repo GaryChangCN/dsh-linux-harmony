@@ -37,6 +37,8 @@ def relink(sdk, alpine, out, profile_check=False):
              for name, mode in [('boot.py', 0o644), ('barrier.cjs', 0o644), ('bridge.py', 0o755)]}
     for name in ('session_agent.py', 'dsh_service.py'):
         files[name] = (0o644, (ROOT / 'native/terminal' / name).read_bytes())
+    early = runpy.run_path(str(HERE / 'early_init.py'))['build']
+    files['checkpoint-init'] = (0o755, early(ROOT / 'rootfs/init'))
     if profile_check:
         files['reuse/profile-check.cjs'] = (0o644, (HERE / 'profile-check.cjs').read_bytes())
     # Only populate a new experiment's upper layer. Never alter lower files,
@@ -44,6 +46,7 @@ def relink(sdk, alpine, out, profile_check=False):
     install = b"""    test -x /lower/opt/checkpoint/criu || exit 1
     if [ ! -f /state/reuse-installed ]; then
         [ ! -e /newroot/var/lib/dsh-checkpoint ] || exit 1
+        cp /checkpoint-init /newroot/sbin/init || exit 1
         cp /reuse/* /newroot/opt/checkpoint/ || exit 1
         cp /session_agent.py /dsh_service.py /newroot/opt/dsh/ || exit 1
         echo ready >/state/reuse-installed || exit 1

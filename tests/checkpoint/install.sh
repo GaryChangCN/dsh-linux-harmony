@@ -34,5 +34,4 @@ install -m644 tests/checkpoint/{boot.py,barrier.cjs,roundtrip.py} "$testroot"
 install -m755 tests/checkpoint/bridge.py "$testroot"
 # Expose only the successfully restored test process to the regular broker.
 sed -i 's!^    export HS_DSH_LAUNCHER=.*!    export HS_DSH_LAUNCHER=/opt/checkpoint/bridge.py!' "$root/usr/local/bin/dsh-console"
-sed -i '/^exec .*busybox init/i /usr/bin/python3 -I -S -B /opt/checkpoint/boot.py </dev/null >/dev/null 2>\&1 \&' "$root/sbin/init"
-grep -q 'checkpoint/boot.py' "$root/sbin/init"
+python3 tests/checkpoint/early_init.py "$root/sbin/init"

@@ -42,6 +42,38 @@ class Checkpoint(unittest.TestCase):
         self.saved.write_text(json.dumps(dict(binding=self.boot.binding(),
                                         files=self.boot.inventory(self.image), template='ab'*8)))
 
+    def test_experimental_controller_imports_overlap_network_setup(self):
+        tests = Path(__file__).parent
+        build = runpy.run_path(str(tests/'checkpoint/early_init.py'))['build']
+        script = build(tests.parent/'rootfs/init')
+        sp.run(['/bin/sh', '-n'], input=script, check=True)
+        steps = [b'tmpfs /run', b'python3 -I -S -B /opt/checkpoint/boot.py',
+                 b'ifconfig eth0', b': >/run/checkpoint-setup', b'exec /bin/busybox init']
+        self.assertEqual(sorted(steps, key=script.index), steps)
+        copy = self.boot.base/'init'
+        copy.write_bytes(script)
+        with self.assertRaises(ValueError):
+            build(copy)
+
+    def test_setup_timeout_cannot_start_restore_or_touch_network(self):
+        with patch.dict(os.environ, DSH_INIT_TIMES='0.20 0.30'), \
+                patch.object(self.boot, 'wait_for', return_value=False) as wait, \
+                patch.object(self.boot, 'run_tool') as tool, patch.object(self.boot, 'web_experiment') as web:
+            self.boot.run()
+            wait.assert_called_once_with(self.boot.result.parent/'checkpoint-setup', timeout=10)
+            tool.assert_not_called()
+            web.assert_not_called()
+            self.assertIn('failure SetupTimeout 0', self.boot.result.read_text())
+
+    def test_setup_measurements_do_not_include_raw_input(self):
+        (self.boot.result.parent/'checkpoint-setup').touch()
+        with patch.object(self.boot, 'entered', 1.0):
+            for clocks in ('0.20 0.30', '0.40 0.10', 'private'):
+                with patch.dict(os.environ, DSH_INIT_TIMES=clocks):
+                    self.assertTrue(self.boot.setup_ready())
+        rows = self.boot.result.read_text().splitlines()
+        self.assertEqual([r.partition(' ')[2] for r in rows], ['procms 200', 'launchms 300'])
+
     def test_web_requires_complete_verified_restore(self):
         spec = importlib.util.spec_from_file_location('bridge', Path(__file__).parent/'checkpoint/bridge.py')
         bridge = importlib.util.module_from_spec(spec)

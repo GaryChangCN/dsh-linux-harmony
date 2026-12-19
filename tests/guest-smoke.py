@@ -19,7 +19,7 @@ def checkpoint_diagnostics(data):
     # Only fixed status labels, numeric results and CRIU source locations.
     pattern = (rb'(\d+) (begin|loader (?:ok|failed)|unsupported layout|web|timeout|done|'
                rb'no image|stale proof|same boot|prepared|saved|(?:threads|signal|dump|restore|'
-               rb'proof|http|exit|pid allocation|imports|prepython|childcpu|aot) -?\d+|failure [A-Za-z]+ \d+|'
+               rb'proof|http|exit|pid allocation|imports|prepython|procms|launchms|childcpu|aot) -?\d+|failure [A-Za-z]+ \d+|'
                rb'location (?:initialized|returned|listening|connected|[a-zA-Z0-9_./-]+\.c:\d+))')
     return [match[0].decode() for line in data.splitlines() if (match := re.fullmatch(pattern, line))]
 

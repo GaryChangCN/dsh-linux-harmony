@@ -317,10 +317,27 @@ def restore(image, home):
     return wait_for_web()
 
 
+def setup_ready():
+    clocks = os.environ.pop('DSH_INIT_TIMES', None)
+    if clocks is None:  # Older experimental images launch after networking.
+        return True
+    if not wait_for(result.parent / 'checkpoint-setup', timeout=10):
+        record('failure', 'SetupTimeout', 0)
+        return False
+    if re.fullmatch(r'[0-9]{1,3}[.][0-9]{2} [0-9]{1,3}[.][0-9]{2}', clocks):
+        proc, launch = map(float, clocks.split())
+        if 0 <= proc <= launch <= entered < 180:
+            record('procms', round(proc * 1000))
+            record('launchms', round(launch * 1000))
+    return True
+
+
 def run():
     os.umask(0o077)
     result.touch(mode=0o644, exist_ok=False)
     result.chmod(0o644)
+    if not setup_ready():
+        return
     if not base.exists():
         base.mkdir(mode=0o700)
     if base.is_symlink() or base.stat().st_uid or base.stat().st_mode & 0o077:
