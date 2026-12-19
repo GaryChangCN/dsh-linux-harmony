@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Relink the sealed API 24 experimental pair offline, without changing EROFS."""
+import argparse
+import hashlib
+from pathlib import Path
+import runpy
+import shutil
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import link
+
+KERNEL = 'fe61fdb134b185a392dc3267ddd1c707b3278bb143b7f653fa6680b8e18fbe42'
+ALPINE = 'f3f4bcb187ce510cfbb3e19262b4ff0bd3243ff59d09bc9424cb658e78b842d8'
+
+
+def relink(sdk, alpine, out):
+    if (link.validate(alpine / 'alpine.erofs', alpine / 'pack') != ALPINE
+            or not all((alpine / 'pack' / name).is_file() for name in ('checkpoint-test', 'checkpoint-web'))):
+        raise ValueError('Expected experimental Alpine from 50481590767')
+    kernel = (sdk / 'kernel.o').read_bytes()
+    if hashlib.sha256(kernel).hexdigest() != KERNEL:
+        raise ValueError('Expected experimental kernel from 50355797464')
+    # Section offsets are specific to the exact verified ELF above.
+    archive = kernel[0xc036c8:0xc036c8 + 0x4f4200]
+    helpers = runpy.run_path(str(link.HS / 'scripts/refresh-mobile-initramfs.py'))
+    entries = helpers['read_cpio'](archive)
+    init = entries['init'][1]
+    anchor = b'    mount -o move /lower /newroot/.uml-lower || exit 1'
+    if init.count(anchor) != 1:
+        raise ValueError('Unexpected overlay layout')
+    files = {'reuse/' + name: (mode, (HERE / name).read_bytes())
+             for name, mode in [('boot.py', 0o644), ('barrier.cjs', 0o644), ('bridge.py', 0o755)]}
+    # Only populate a new experiment's upper layer. Never alter lower files,
+    # a daily image, or any disk with a pre-existing checkpoint.
+    install = b"""    test -x /lower/opt/checkpoint/criu || exit 1
+    if [ ! -f /state/reuse-installed ]; then
+        [ ! -e /newroot/var/lib/dsh-checkpoint ] || exit 1
+        cp /reuse/* /newroot/opt/checkpoint/ || exit 1
+        echo ready >/state/reuse-installed || exit 1
+    fi
+"""
+    files['init'] = (0o755, init.replace(anchor, install + anchor))
+    updated = helpers['write_cpio'](helpers['overlay'](entries, files))
+    revision = hashlib.sha256(updated).hexdigest()
+    with tempfile.TemporaryDirectory(dir=ROOT / '.work') as temp:
+        copy = Path(temp) / 'sdk'
+        shutil.copytree(sdk, copy, symlinks=True)
+        (copy / 'kernel.o').write_bytes(helpers['replace_ramdisk'](kernel, archive, updated))
+        link.link(copy, alpine, out, checkpoint_revision=revision)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sdk', type=Path)
+    parser.add_argument('alpine', type=Path)
+    parser.add_argument('out', type=Path)
+    args = parser.parse_args()
+    relink(args.sdk.resolve(), args.alpine.resolve(), args.out.resolve())

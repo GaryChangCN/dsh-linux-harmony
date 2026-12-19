@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Test the experiment's handoff rules without privileged tools or real images."""
 import http.client
+import json
 import importlib.util
 import os
 from pathlib import Path
+from contextlib import nullcontext
 import select
 import socket
 import shutil
@@ -28,23 +30,15 @@ class Checkpoint(unittest.TestCase):
         self.boot.result = root/'report'
         self.boot.gate = root/'release'
         self.boot.route = root/'route'
-        self.image = self.boot.base/'small'
+        self.image = self.boot.base/'web'
         self.image.mkdir(parents=True)
-        self.home = root/'fixture-small'
-        self.home.mkdir()
-        self.boot.Path = lambda name: root if name == '/var/lib' else Path(name)
-        self.saved = self.image/'saved'
-        self.saved.touch()
+        self.boot.route.mkdir()
+        self.boot.binding = lambda: 'fixture-kernel'
         (self.image/'proof').write_bytes(b'a'*64)
-        (self.image/'boot').write_bytes(b'previous')
-        self.boot.boot_digest = lambda: b'current'
-
-    def test_same_guest_boot(self):
-        (self.image/'boot').write_bytes(b'current')
-        with patch.object(self.boot, 'invoke') as tool:
-            self.assertFalse(self.boot.probe('small', []))
-            tool.assert_not_called()
-        self.assertTrue(self.saved.exists())
+        (self.image/'inventory.img').write_bytes(b'fixture')
+        self.saved = self.image/'saved'
+        self.saved.write_text(json.dumps(dict(binding=self.boot.binding(),
+                                        files=self.boot.inventory(self.image), template='ab'*8)))
 
     def test_web_requires_complete_verified_restore(self):
         spec = importlib.util.spec_from_file_location('bridge', Path(__file__).parent/'checkpoint/bridge.py')
@@ -110,86 +104,95 @@ class Checkpoint(unittest.TestCase):
             self.assertEqual(self.boot.result.read_text(),
                              '145000 failure HttpTimeout 111\n145000 location returned\n')
 
-    def restore(self, tool_ok, expected, proof=None):
-        def invoke(directory, action, *args):
-            self.assertEqual(action, 'restore')
-            self.assertEqual(directory, self.image)
-            self.assertFalse(self.saved.exists())
-            self.assertTrue((self.image/'consumed').exists())
-            if proof is not None:
-                (self.home/'after').write_bytes(proof)
-            return tool_ok
-        with patch.object(self.boot, 'invoke', side_effect=invoke) as tool, patch.object(self.boot.os, 'sync'):
-            self.assertEqual(self.boot.probe('small', []), expected)
-            self.assertFalse(self.boot.probe('small', []))
-            tool.assert_called_once()
+    def test_repeated_restore_does_not_modify_or_consume_image(self):
+        original = {f.name: f.read_bytes() for f in self.image.iterdir()}
+
+        def restore(image, action, *args):
+            self.assertEqual((image, action), (self.image, 'restore'))
+            (self.boot.route/'after').write_bytes(b'a'*64)
+            return True
+
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot, 'invoke', side_effect=restore) as tool, \
+                patch.object(self.boot, 'wait_for_web', return_value=True):
+            for _ in range(12):
+                self.assertTrue(self.boot.restore(self.image))
+                self.assertFalse(self.boot.gate.exists())
+                self.assertFalse(self.boot.restore(self.image))
+                (self.boot.route/'after').unlink()  # fresh tmpfs
+            self.assertEqual(tool.call_count, 12)
+        self.assertEqual(original, {f.name: f.read_bytes() for f in self.image.iterdir()})
+
+    def test_failed_restore_leaves_image_and_gate_closed(self):
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot, 'invoke', return_value=False):
+            self.assertFalse(self.boot.restore(self.image))
+        self.assertTrue(self.saved.is_file())
         self.assertFalse(self.boot.gate.exists())
 
-    def test_missing_broker_preserves_unreleased_web_image(self):
-        self.boot.route.mkdir()
+    def test_missing_broker_preserves_template(self):
         (self.boot.route/'broker').touch()
-        self.image.rename(self.boot.base/'web')
         with patch.object(self.boot, 'invoke') as tool, patch.object(self.boot.time, 'sleep'):
-            self.assertFalse(self.boot.probe('web', []))
+            self.assertFalse(self.boot.restore(self.image))
             tool.assert_not_called()
-        self.assertTrue((self.boot.base/'web/saved').exists())
-        self.assertFalse(self.boot.gate.exists())
+        self.assertTrue(self.saved.exists())
 
-    def test_consume_once(self):
-        self.restore(True, True, b'a'*64)
-
-    def test_wrong_proof(self):
-        self.restore(True, False, b'b'*64)
-
-    def test_reject_stale_proof(self):
-        (self.home/'after').write_bytes(b'a'*64)
+    def test_invalid_template_fails_closed(self):
         with patch.object(self.boot, 'invoke') as tool:
-            self.assertFalse(self.boot.probe('small', []))
+            with patch.object(self.boot, 'binding', return_value='changed'):
+                self.assertFalse(self.boot.restore(self.image))
+            (self.image/'inventory.img').write_bytes(b'')
+            self.assertFalse(self.boot.restore(self.image))
+            self.saved.unlink()
+            self.assertFalse(self.boot.restore(self.image))
             tool.assert_not_called()
 
-    def test_failed_restore(self):
-        self.restore(False, False)
+    def test_wrong_proof_does_not_reach_http(self):
+        def mismatch(*args):
+            (self.boot.route/'after').write_bytes(b'b'*64)
+            return True
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot, 'invoke', side_effect=mismatch), \
+                patch.object(self.boot, 'wait_for_web') as check:
+            self.assertFalse(self.boot.restore(self.image))
+            check.assert_not_called()
 
-    def test_partial_save(self):
-        self.saved.unlink()
-        with patch.object(self.boot, 'invoke') as tool:
-            self.assertFalse(self.boot.probe('small', []))
-            tool.assert_not_called()
+    def test_only_prepare_once(self):
+        self.image.rename(self.boot.base/'unpublished')
+        with patch.object(self.boot, 'prepare', return_value=True) as prepare, \
+                patch.object(self.boot, 'restore') as restore, \
+                patch.object(self.boot.pwd, 'getpwnam', return_value=Mock(pw_uid=os.getuid(), pw_gid=os.getgid())), \
+                patch.object(self.boot.os, 'chown'):
+            self.boot.web_experiment()
+            (self.boot.base/'unpublished').rename(self.image)
+            for i in range(8):
+                self.boot.route = self.boot.base.parent/str(i)
+                self.boot.route.mkdir()
+                self.boot.web_experiment()
+            prepare.assert_called_once()
+            self.assertEqual(restore.call_count, 9)
+            self.assertFalse((self.boot.base/'web-next').exists())
 
-    def test_only_verified_first_reopen_prepares_an_independent_standby(self):
-        first = self.boot.base/'web'
-        first.mkdir()
-        (first/'saved').touch()
-        initial_report = self.boot.result
-        with patch.object(self.boot, 'instance') as instance, \
-                patch.object(self.boot, 'probe', return_value=False) as run, \
-                patch.object(self.boot.os, 'sync'), patch.object(self.boot, 'reserve_pids') as reserve, \
-                patch.object(self.boot.time, 'sleep') as sleep:
-            self.boot.web_experiment()
-            self.assertEqual(run.call_count, 1)
-            instance.return_value.__exit__.assert_called_once()
-            sleep.assert_not_called()
-            reserve.reset_mock()
-            run.reset_mock()
-            run.return_value = True
-            self.boot.web_experiment()
-            self.assertEqual([call.kwargs['standby'] for call in run.call_args_list], [False, True])
-            self.assertIs(run.call_args.kwargs['parked'], instance.return_value.__enter__.return_value)
-            self.assertEqual(self.boot.result.name, 'checkpoint-next')
-            self.assertNotIn('begin', initial_report.read_text())
-            reserve.assert_called_once_with(6000)
-
-    def test_missing_standby_never_replays_consumed_fixture(self):
-        first = self.boot.base/'web'
-        first.mkdir()
-        (first/'consumed').touch()
-        with patch.object(self.boot, 'probe') as run, patch.object(self.boot.os, 'sync'):
-            self.boot.web_experiment()
-            run.assert_not_called()
-            (self.boot.base/'web-next').mkdir()
-            self.boot.web_experiment()
-            run.assert_called_once()
-            self.assertTrue(run.call_args.kwargs['standby'])
+    def test_only_complete_dumps_are_published(self):
+        self.image.rename(self.boot.base/'previous')
+        (self.boot.route/'before').write_bytes(b'a'*64)
+        def dump(staging, action, *args):
+            self.assertEqual(action, 'dump')
+            self.assertFalse(self.image.exists())
+            (staging/'inventory.img').write_bytes(b'fixture')
+            (staging/'pages-1.img').write_bytes(b'pages')
+            return True
+        child = Mock(pid=os.getpid())
+        with patch.object(self.boot, 'instance', return_value=nullcontext(child)), \
+                patch.object(self.boot, 'reserve_pids'), patch.object(self.boot.os, 'sync'), \
+                patch.object(Path, 'iterdir', return_value=[1, 2]), \
+                patch.object(self.boot, 'invoke', return_value=False) as invoke:
+            self.assertFalse(self.boot.prepare([], None, self.image))
+            self.assertFalse(self.image.exists())
+            invoke.side_effect = dump
+            self.assertTrue(self.boot.prepare([], None, self.image))
+        self.assertTrue(self.saved.is_file())
+        self.assertEqual(self.boot.inventory(self.image), json.loads(self.saved.read_text())['files'])
 
     def test_report_excludes_raw_errors(self):
         with patch.object(self.boot.sp, 'run') as command:
@@ -241,10 +244,8 @@ require('node:module').syncBuiltinESMExports()
             self.addCleanup(proc.kill)
             return proc
 
-        def start_web(home, parked=False):
+        def start_web(home):
             args = dict(env, HOME=str(home), DSH_HOME=str(home/'.dsh'))
-            if parked:
-                args['DSH_CHECKPOINT_PARK'] = '1'
             proc = sp.Popen(command, env=args, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             self.addCleanup(proc.wait, timeout=5)
             self.addCleanup(proc.kill)
@@ -263,7 +264,7 @@ require('node:module').syncBuiltinESMExports()
             (root/'checkpoint-release').touch()
             wait_for(route/'connected', child)
             self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening')))
-            self.assertTrue((home/'before').read_bytes() == (home/'after').read_bytes())
+            self.assertTrue((route/'before').read_bytes() == (route/'after').read_bytes())
             with status.open('a') as log:
                 log.write('2 proof 1\n')
                 log.flush()
@@ -280,6 +281,10 @@ require('node:module').syncBuiltinESMExports()
             self.assertTrue(url.startswith('http://127.0.0.1:8080/?token='))
             if old_url:
                 self.assertFalse(url == old_url)
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    opener.open('http://127.0.0.1:8080/', timeout=5)
+                self.assertEqual(rejected.exception.code, 401)
+                rejected.exception.close()
                 # Don't include either launch address in assertion output.
                 stale = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
                 try:
@@ -295,47 +300,27 @@ require('node:module').syncBuiltinESMExports()
             self.assertTrue(valid)
             return url
 
-        relay = start_relay()
-        other = root/'standby'
-        other.mkdir()
-        standby = start_web(other, parked=True)
-        child = start_web(root)
-        wait_for(route/'broker', child)
-        wait_for(root/'before', child)
-        self.assertFalse((root/'native-watch').exists())
-        self.assertFalse((root/'after').exists())
-        # Initialization has completed, but neither a client nor the broker
-        # should be able to reach this instance before the restore gate.
-        with socket.socket() as check:
-            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            check.bind(('127.0.0.1', 8080))
-            check.listen(1)
-        self.assertFalse((route/'connected').exists())
-        url = release(root, child)
-        # A clean second initialization must reach the same closed-listener
-        # barrier without taking the first service's port or touching its HOME.
-        self.assertFalse((other/'.dsh').exists())
-        self.assertFalse((other/'before').exists())
-        (root/'checkpoint-release').unlink()
-        (root/'checkpoint-warmup').touch()
-        wait_for(other/'before', standby)
-        self.assertFalse((other/'native-watch').exists())
-        self.assertIsNone(standby.poll())
-        self.assertFalse((other/'after').exists())
-        self.assertNotEqual((root/'before').read_bytes(), (other/'before').read_bytes())
-        with opener.open('http://127.0.0.1:8080/', timeout=5) as page:
-            self.assertEqual(page.status, 200)
-        relay.terminate()
-        self.assertEqual(child.wait(timeout=8), 0)
-
-        relay.wait(timeout=5)
-        route.rename(root/'old-route')
-        route.mkdir()
-        relay = start_relay()
-        wait_for(route/'broker', standby)
-        release(other, standby, url)
-        relay.terminate()
-        self.assertEqual(standby.wait(timeout=8), 0)
+        previous = None
+        for i in range(3):
+            if i:
+                route.rename(root/f'old-route-{i}')
+                route.mkdir()
+                (root/'checkpoint-release').unlink()
+            relay = start_relay()
+            child = start_web(root)
+            wait_for(route/'broker', child)
+            wait_for(route/'before', child)
+            self.assertFalse((root/'native-watch').exists())
+            self.assertFalse((route/'after').exists())
+            with socket.socket() as check:
+                check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                check.bind(('127.0.0.1', 8080))
+                check.listen(1)
+            self.assertFalse((route/'connected').exists())
+            previous = release(root, child, previous)
+            relay.terminate()
+            self.assertEqual(child.wait(timeout=8), 0)
+            relay.wait(timeout=5)
 
 
 class Roundtrip(unittest.TestCase):
@@ -420,13 +405,35 @@ class GuestCheckpointReport(unittest.TestCase):
                 self.assertFalse(disk.samefile(image))
                 self.assertEqual(disk.read_bytes(), b'fixture')
                 checked.append(disk)
+                timings[sample] = {'status': {'location template-0123456789abcdef': 5}}
                 return sample
             args = ['smoke', 'runner', 'library', str(image), str(root/'report'), '--checkpoint']
             with patch.object(self.smoke.sys, 'argv', args), patch.object(self.smoke, 'boot', run):
                 self.smoke.main()
-            self.assertEqual(checked, [checked[0]] * 3)
+            self.assertEqual(checked, [checked[0]] * 6)
             self.assertFalse(checked[0].exists())
             self.assertEqual(image.read_bytes(), b'fixture')
+
+    def check_rejected_sequence(self, rotate):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root/'alpine.erofs'
+            image.write_bytes(b'fixture')
+            def run(runner, library, disk, sample, timings, checkpoint):
+                marker = 'a' if sample == 'prepare' or not rotate else 'b'
+                timings[sample] = {'status': {'location template-' + marker * 16: 5}}
+                return sample if rotate else 'duplicate'
+            args = ['smoke', 'runner', 'library', str(image), str(root/'report'), '--checkpoint']
+            with patch.object(self.smoke.sys, 'argv', args), patch.object(self.smoke, 'boot', run):
+                self.smoke.main()
+
+    def test_reject_repeated_token(self):
+        with self.assertRaisesRegex(RuntimeError, 'launch token'):
+            self.check_rejected_sequence(False)
+
+    def test_reject_rebuilt_template(self):
+        with self.assertRaisesRegex(RuntimeError, 'replaced'):
+            self.check_rejected_sequence(True)
 
     def test_diagnostics_report_failure_without_raw_pty_data(self):
         data = (b'private prompt\r\n2 location initialized\r\n3 threads 11\n4 dump 1\n'
@@ -438,12 +445,12 @@ class GuestCheckpointReport(unittest.TestCase):
 
     def test_only_complete_sanitized_sequences(self):
         smoke = self.smoke
-        saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n5 done\n'
-        restored = b'1 restore 0\r\n2 proof 1\r\n3 http 401\r\n4 done\r\n'
-        self.assertEqual(smoke.checkpoint_events(saved, True)['saved'], 4)
-        self.assertEqual(smoke.checkpoint_events(b'private\n' + restored, False),
-                         {'restore 0': 1, 'proof 1': 2, 'http 401': 3, 'done': 4})
+        saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n'
+        restored = b'5 location template-0123456789abcdef\n6 restore 0\r\n7 proof 1\n8 http 401\r\n9 done\n'
+        self.assertEqual(smoke.checkpoint_events(saved + restored, True)['saved'], 4)
+        self.assertEqual(smoke.checkpoint_events(b'private\n' + restored, False)['done'], 9)
         for invalid in (restored.replace(b'401', b'404'), restored.replace(b'proof 1', b'proof 0'),
-                        restored.replace(b'3 http', b'9 http'), saved):
+                        restored.replace(b'8 http', b'5 http'), saved, saved + restored,
+                        restored + restored, restored.split(b'\n', 1)[1]):
             with self.assertRaises(RuntimeError):
                 smoke.checkpoint_events(invalid, False)

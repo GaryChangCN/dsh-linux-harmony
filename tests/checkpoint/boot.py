@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""One-shot checkpoint test on a dedicated, empty guest disk. No user input."""
-from contextlib import contextmanager, nullcontext
+"""Reusable Web checkpoint test on a dedicated, empty guest disk. No user input."""
+from contextlib import contextmanager
 import hashlib
 import http.client
+import json
+import tempfile
 import os
 from pathlib import Path
 import pwd
@@ -24,14 +26,15 @@ def record(*fields):
 
 
 def invoke(directory, action, *args):
-    log = directory / (action + '.log')
+    logs = directory if action == 'dump' else base
+    log = logs / (action + '.log')
     cmd = [tool, action, '--no-default-config', '-v4', '-D', directory, '-o', log, *args]
     # CRIU 4.1.1's empty-range feature probe succeeds on UML, but scanning
     # the real mapping fails. Select its ordinary pagemap reader for dump.
     env = dict(os.environ)
     if action == 'dump':
         env['CRIU_FAULT'] = '135'  # FI_DONT_USE_PAGEMAP_SCAN on the pinned version
-    with (directory / 'stderr').open('wb') as err:
+    with (logs / 'stderr').open('wb') as err:
         status = sp.run(cmd, stdout=err, stderr=err, env=env, timeout=120).returncode
     record(action, status)
     if status:
@@ -63,10 +66,6 @@ def wait_for(path, proc=None, timeout=30):
         time.sleep(.1)
     record('timeout')
     return False
-
-
-def boot_digest():
-    return hashlib.sha256(Path('/proc/sys/kernel/random/boot_id').read_bytes()).digest()
 
 
 def wait_for_web():
@@ -101,15 +100,11 @@ def wait_for_web():
 
 
 @contextmanager
-def instance(command, home, *, parked=False):
+def instance(command, home):
     user = pwd.getpwnam('dsh')
-    home.mkdir(mode=0o700)
-    os.chown(home, user.pw_uid, user.pw_gid)
     env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
                SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
                NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
-    if parked:
-        env['DSH_CHECKPOINT_PARK'] = '1'
     with sp.Popen(command, env=env, start_new_session=True, cwd=home, user=user.pw_uid,
                   group=user.pw_gid, extra_groups=[], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
                   stderr=sp.DEVNULL) as child:
@@ -120,76 +115,89 @@ def instance(command, home, *, parked=False):
                 child.kill()
 
 
-def probe(name, command, *, standby=False, parked=None):
-    record(name)
-    slot = name + '-next' if standby else name
-    image = base / slot
-    home = Path('/var/lib') / ('fixture-' + slot)
-    options = ['--shell-job', '--file-locks']
-    if not image.exists():
-        image.mkdir(mode=0o700)
-        with (instance(command, home) if parked is None else nullcontext(parked)) as child:
-            if parked is not None:
-                (result.parent / 'checkpoint-warmup').touch(exist_ok=False)
-            if not wait_for(home / 'before', child, 180):
-                return False
-            with open(os.open(home / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
-                proof = src.read(65)
-            if not re.fullmatch(rb'[0-9a-f]{64}', proof):
-                return False
-            if name == 'web':
-                record('location', 'initialized')
-            (image / 'boot').write_bytes(boot_digest())
-            record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
-            (image / 'proof').write_bytes(proof)
-            record('prepared')
-            if not invoke(image, 'dump', '-t', str(child.pid), *options):
-                return False
-            child.wait(timeout=10)
-            os.sync()
-            (image / 'saved').touch(exist_ok=False)
-            os.sync()
-            record('saved')
-            return True
-    if not (image / 'saved').is_file() or (image / 'consumed').exists():
+def binding():
+    # The host already separates disks by EROFS digest. Bind the template
+    # to this guest kernel build and the installed experimental preload too.
+    digest = hashlib.sha256()
+    for path in (Path('/proc/version'), Path(__file__), Path(__file__).with_name('barrier.cjs')):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def inventory(image):
+    return {p.name: p.stat().st_size for p in image.glob('*.img') if not p.is_symlink()}
+
+
+def prepare(command, home, image):
+    reserve_pids(3000)
+    # A hard stop before publication leaves an unreferenced staging directory.
+    staging = Path(tempfile.mkdtemp(prefix='building-', dir=base))
+    with instance(command, home) as child:
+        if not wait_for(route / 'before', child, 180):
+            return False
+        with open(os.open(route / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+            proof = src.read(65)
+        if not re.fullmatch(rb'[0-9a-f]{64}', proof):
+            return False
+        record('location', 'initialized')
+        record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
+        (staging / 'proof').write_bytes(proof)
+        record('prepared')
+        if not invoke(staging, 'dump', '-t', str(child.pid), '--shell-job', '--file-locks'):
+            return False
+        child.wait(timeout=10)
+    sizes = inventory(staging)
+    if not sizes.get('inventory.img') or not any(k.startswith('pages-') for k in sizes):
+        return False
+    metadata = dict(binding=binding(), files=sizes, template=os.urandom(8).hex())
+    (staging / 'saved').write_text(json.dumps(metadata))
+    os.sync()
+    staging.rename(image)
+    os.sync()
+    record('saved')
+    return True
+
+
+def restore(image):
+    # Only the immutable template persists. Gate, broker, profile, proof and
+    # attempt marker all belong to this boot's tmpfs.
+    if not (image / 'saved').is_file():
         record('no image')
         return False
-    if (image / 'boot').read_bytes() == boot_digest():
-        record('same boot')
+    meta = json.loads((image / 'saved').read_text())
+    if (meta.get('binding') != binding() or meta.get('files') != inventory(image)
+            or not re.fullmatch('[a-f0-9]{16}', meta.get('template', ''))):
+        record('invalid image')
         return False
-    if os.path.lexists(home / 'after') or gate.exists():
+    if os.path.lexists(route / 'after') or os.path.lexists(gate):
         record('stale proof')
         return False
-    if name == 'web':
-        # The late checkpoint can reach the relay before the console starts.
-        for _ in range(200):
-            if (route / 'broker').is_socket():
-                break
-            time.sleep(.05)
-        else:
-            record('failure', 'BrokerTimeout', 0)
-            return False
-    (image / 'saved').rename(image / 'consumed')
-    os.sync()
-    if not invoke(image, 'restore', '-d', *options):
+    for _ in range(200):
+        if (route / 'broker').is_socket():
+            break
+        time.sleep(.05)
+    else:
+        record('failure', 'BrokerTimeout', 0)
         return False
-    gate.touch()
+    record('location', 'template-' + meta['template'])
+    if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
+        return False
+    gate.touch(exist_ok=False)
     try:
-        if not wait_for(home / 'after', timeout=90):
+        if not wait_for(route / 'after', timeout=90):
             return False
     finally:
         gate.unlink(missing_ok=True)
-    # A restarted program would generate a different random value. The first
-    # digest is also retained independently on the root-only side below.
-    with open(os.open(home / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
-        ok = src.read(65) == (image / 'proof').read_bytes()
+    with open(os.open(route / 'after', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+        proof = src.read(65)
+    ok = bool(re.fullmatch(rb'[0-9a-f]{64}', proof)) and proof == (image / 'proof').read_bytes()
     record('proof', int(ok))
-    return ok and (name != 'web' or wait_for_web())
+    return ok and wait_for_web()
 
 
 def run():
     os.umask(0o077)
-    result.touch(mode=0o644)
+    result.touch(mode=0o644, exist_ok=False)
     result.chmod(0o644)
     if not base.exists():
         base.mkdir(mode=0o700)
@@ -215,7 +223,7 @@ def run():
 
 
 def reserve_pids(start):
-    # Leave early boot tasks and the already running Web instance alone.
+    # Keep clear of early boot tasks on subsequent restores.
     try:
         Path('/proc/sys/kernel/ns_last_pid').write_text(str(start))
     except OSError as err:
@@ -223,42 +231,19 @@ def reserve_pids(start):
 
 
 def web_experiment():
-    global result, started
     command = ['/usr/bin/node', '--require=/opt/checkpoint/barrier.cjs',
                '--require=/opt/dsh/web-cache.cjs', '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js',
                'web', '--no-open', '--host', '10.0.2.15', '--port', '8080',
                '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
-    first = base / 'web'
-    second = base / 'web-next'
-    standby = (first / 'consumed').exists()
-    restoring = (first / 'saved').is_file()
-    if standby and not second.exists():
-        record('no image')
-        record('done')
-        return
-    if not first.exists():
-        reserve_pids(3000)
-    # Start Node near the beginning of the guest clock, just as on boot 1.
-    # Loading the second DSH is gated on successful handoff of the first.
-    home = Path('/var/lib') / 'fixture-web-next'
-    prepare_next = restoring and not standby and not second.exists() and not home.exists()
-    if prepare_next:
-        reserve_pids(6000)
-    with (instance(command, home, parked=True) if prepare_next else nullcontext()) as parked:
-        ok = probe('web', command, standby=standby)
-        os.sync()
-        record('done')
-        if not ok or parked is None:
-            return
-        time.sleep(30)
-        result = result.with_name('checkpoint-next')
-        result.touch(exist_ok=False)
-        result.chmod(0o644)
-        started = time.monotonic()
-        record('begin')
-        probe('web', command, standby=True, parked=parked)
-        os.sync()
-        record('done')
+    image = base / 'web'
+    home = route / 'home'
+    user = pwd.getpwnam('dsh')
+    home.mkdir(mode=0o700)
+    os.chown(home, user.pw_uid, user.pw_gid)
+    record('web')
+    if image.exists() or prepare(command, home, image):
+        restore(image)
+    record('done')
 
 
 if __name__ == '__main__':
