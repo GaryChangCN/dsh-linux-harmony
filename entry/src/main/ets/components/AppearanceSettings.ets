@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { common } from '@kit.AbilityKit';
-import { AppPalette, makePalette, applyAppearance } from '../theme/Appearance';
+import { AppPalette, makePalette, saveAppearance } from '../theme/Appearance';
 
 @Component
 export struct AppearanceSettings {
@@ -8,8 +8,12 @@ export struct AppearanceSettings {
   @StorageLink('appearanceMode') mode: string = 'system';
   @StorageLink('appearanceAccent') accent: string = 'blue';
 
-  private update(): void {
-    applyAppearance(this.getUIContext().getHostContext() as common.UIAbilityContext);
+  private update(key: string, value: string): void {
+    if (value === (key === 'mode' ? this.mode : this.accent)) return;
+    const ui = this.getUIContext();
+    if (!saveAppearance(ui.getHostContext() as common.UIAbilityContext, key, value)) {
+      ui.getPromptAction().showToast({ message: '外观设置未能保存，请重试' });
+    }
   }
 
   @Builder
@@ -18,7 +22,7 @@ export struct AppearanceSettings {
       .borderRadius(10).fontSize(14).fontWeight(this.mode === id ? FontWeight.Bold : FontWeight.Medium)
       .backgroundColor(this.mode === id ? this.palette.selected : this.palette.raised)
       .fontColor(this.mode === id ? this.palette.selectedText : this.palette.secondary)
-      .accessibilitySelected(this.mode === id).onClick(() => { this.mode = id; this.update(); })
+      .accessibilitySelected(this.mode === id).onClick(() => { this.update('mode', id); })
   }
 
   @Builder
@@ -33,7 +37,7 @@ export struct AppearanceSettings {
     }.id('appearance-accent-' + id).height(56).width('100%').padding(0).borderRadius(12)
       .backgroundColor(this.accent === id ? this.palette.selected : this.palette.raised)
       .accessibilityText(label).accessibilitySelected(this.accent === id)
-      .onClick(() => { this.accent = id; this.update(); })
+      .onClick(() => { this.update('accent', id); })
   }
 
   build() {

@@ -105,3 +105,60 @@ for (const [mode, color] of [['base', LIGHT_CANVAS], ['dark', DARK_CANVAS]]) {
 }
 assert.equal(DARK_CANVAS, '#151517')
 assert.equal(LIGHT_CANVAS, '#FFFFFF')
+
+// Run native preference handling with a fallible in-memory storage adapter.
+// A failed mode change must not ride along with a later accent write.
+const { runInNewContext } = await import('node:vm')
+const { stripTypeScriptTypes } = await import('node:module')
+const appearance = readFileSync(new URL('../entry/src/main/ets/theme/Appearance.ets', import.meta.url), 'utf8')
+const app = new Map()
+let disk = new Map([['mode', 'dark'], ['accent', 'green']])
+let cache = new Map(disk), fault = '', writes = 0
+const prefs = {
+  getSync: (key, fallback) => cache.get(key) ?? fallback,
+  putSync(key, value) {
+    if (fault === 'put') throw new Error('write unavailable')
+    cache.set(key, value)
+  },
+  deleteSync: key => cache.delete(key),
+  flushSync() {
+    if (fault === 'flush') throw new Error('disk full')
+    disk = new Map(cache)
+    writes++
+  }
+}
+const context = {config: {colorMode: 0}, getApplicationContext: () => ({setColorMode() {}})}
+const {initializeAppearance, applyAppearance, saveAppearance} = runInNewContext(
+  stripTypeScriptTypes(appearance.replace(/^import .*$/gm, '').replace(/^export /gm, '')) +
+    '\n({initializeAppearance, applyAppearance, saveAppearance})', {
+    AppStorage: {get: key => app.get(key), setOrCreate: (key, value) => app.set(key, value)},
+    DARK_CANVAS, LIGHT_CANVAS, frameDark: dark => dark,
+    window: {getLastWindow: () => Promise.reject(new Error('no native window'))},
+    ConfigurationConstant: {ColorMode: {COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1, COLOR_MODE_NOT_SET: -1}},
+    preferences: {getPreferencesSync() {
+      if (fault === 'read') throw new Error('no preferences')
+      return prefs
+    }}
+  })
+fault = 'read'
+initializeAppearance(context)
+applyAppearance(context)
+assert.equal(writes, 0)
+fault = ''
+initializeAppearance(context)
+applyAppearance(context)
+assert.equal(writes, 0)
+for (fault of ['read', 'put', 'flush']) {
+  assert.equal(saveAppearance(context, 'mode', 'light'), false)
+  assert.equal(app.get('appearanceMode'), 'dark')
+  assert.equal(app.get('appPalette').dark, true)
+  assert.equal(cache.get('mode'), 'dark')
+}
+fault = ''
+assert.equal(saveAppearance(context, 'accent', 'purple'), true)
+assert.equal(disk.get('mode'), 'dark')
+assert.equal(disk.get('accent'), 'purple')
+assert.equal(saveAppearance(context, 'mode', 'light'), true)
+assert.equal(disk.get('mode'), 'light')
+assert.equal(app.get('appPalette').dark, false)
+assert.equal(writes, 2)

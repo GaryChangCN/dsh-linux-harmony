@@ -731,6 +731,13 @@ struct Index {
             if (this.loginNotice) this.clearLogin();
             return true;
           }
+          if (message === 'dsh:theme:reverted') {
+            if (this.tab === 0 && this.foreground && !this.loadingPage && !this.webError) {
+              const label = this.webMode === 'system' ? '跟随系统' : (this.webMode === 'dark' ? '深色' : '浅色');
+              this.toast('主题已切回「' + label + '」，可重新选择');
+            }
+            return true;
+          }
           const mode = themeMessage(message);
           if (!mode) return false;
           this.webMode = mode;
