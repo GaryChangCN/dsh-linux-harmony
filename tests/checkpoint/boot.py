@@ -63,7 +63,7 @@ def wait_for(path, proc=None, timeout=30):
         if proc and proc.poll() is not None:
             record('exit', proc.returncode)
             return False
-        time.sleep(.1)
+        time.sleep(.1 if proc else .025)
     record('timeout')
     return False
 

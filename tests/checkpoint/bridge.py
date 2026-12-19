@@ -28,7 +28,7 @@ def wait_verified(until):
         records = state()
         if 'done' in records:
             return verified(records)
-        time.sleep(.1)
+        time.sleep(.025)
     return False
 
 

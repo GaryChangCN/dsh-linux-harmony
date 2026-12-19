@@ -89,6 +89,22 @@ async function applyTheme(profile) {
   return true
 }
 
+function storageEntry(loader) {
+  return [...loader.entries()].find(e => e.id === 'include:storage-domain')
+}
+
+async function parkStorage() {
+  const loader = context.get('loader')
+  const entry = storageEntry(loader)
+  if (entry?.fiber?.state !== 2 || entry.options.disabled !== undefined) throw Error('unexpected storage state')
+  // Finish disposals and any deferred writes on the throwaway home. Do not
+  // let a blank-profile disposer flush over the mounted user's records.
+  await entry.update({ disabled: true })
+  await loader.await()
+  if (context.get('workspaceRegistry') || context.get('storageDomain') ||
+      !context.get('connection')) throw Error('storage still active')
+}
+
 async function reload(files) {
   process.chdir(process.env.HOME)
   const profile = context.get('profileContext')
@@ -107,16 +123,15 @@ async function reload(files) {
   await hmr.runExclusive(async () => {
     const credentials = context.get('credentials')
     await credentials.enqueue(() => credentials.reconcileFromDisk())
-    if (changed || (patchChanged && !await applyTheme(profile))) {
+    const recompose = changed || (patchChanged && !await applyTheme(profile))
+    if (recompose) {
       const result = await hmr.reconcileProfile()
       if (result.restartReason !== undefined || result.pending.length) throw Error('cold start required')
-      await loader.await()
     }
     mark('configured')
-    // Recreate the JSON storage consumers, including workspace membership,
-    // the session projection cache and the scheduler, from current records.
-    const entry = [...loader.entries()].find(e => e.id === 'include:storage-domain')
-    await entry.fiber.restart()
+    // Full recomposition already applies the on-disk activation state.
+    // Never override an explicit disable.
+    if (!recompose) await storageEntry(loader).update({ disabled: undefined })
     await loader.await()
     if (!context.get('workspaceRegistry') || !context.get('sessionPersistence') ||
         !context.get('deepseekAccount') || !context.get('connection')) throw Error('profile unavailable')
@@ -128,6 +143,7 @@ async function resume(server, host) {
   hook.deregister()
   delete globalThis[defer]
   const files = defaults()
+  await parkStorage()
   const key = crypto.randomBytes(32)
   function prove(file) {
     fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
