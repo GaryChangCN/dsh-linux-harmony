@@ -105,31 +105,33 @@ export struct SettingsPanel {
   }
 
   @Builder
-  action(label: string, run: () => void, enabled: boolean = true, warning: boolean = false) {
+  action(label: string, run: () => void, enabled: () => boolean = () => true, warning: boolean = false) {
     Button(label, { type: ButtonType.Normal }).width('100%').height(46).fontSize(15).borderRadius(12)
       .fontColor(warning ? this.p.warning : this.p.accent).backgroundColor(this.p.raised)
-      .enabled(enabled).onClick(run)
+      .enabled(enabled()).onClick(run)
   }
 
+  // Evaluate changing values inside the builder so ArkUI observes late
+  // version, timing and guest information updates on an already open tab.
   @Builder
-  item(label: string, value: string) {
+  item(label: string, value: () => string) {
     Row({ space: 12 }) {
       Text(label).fontColor(this.p.secondary).fontSize(14)
-      Text(value).fontColor(this.p.foreground).fontSize(14).layoutWeight(1).textAlign(TextAlign.End)
+      Text(value()).fontColor(this.p.foreground).fontSize(14).layoutWeight(1).textAlign(TextAlign.End)
         .copyOption(CopyOptions.LocalDevice)
     }.width('100%').padding({ top: 5, bottom: 5 })
   }
 
   @Builder
-  preference(label: string, icon: Resource, color: string, value: string = '') {
+  preference(label: string, icon: Resource, color: string, value: () => string = () => '') {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 9 }) {
         Stack() {
           SymbolGlyph(icon).fontSize(19).fontColor([Color.White])
         }.width(32).height(32).backgroundColor(color).borderRadius(16).accessibilityLevel('no')
         Text(label).fontSize(16).fontColor(this.p.foreground).layoutWeight(1).minFontSize(14).maxFontSize(16).maxLines(1)
-        if (value) {
-          Text(value).fontSize(13).fontColor(this.p.muted).maxLines(1).constraintSize({ maxWidth: '40%' })
+        if (value()) {
+          Text(value()).fontSize(13).fontColor(this.p.muted).maxLines(1).constraintSize({ maxWidth: '40%' })
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
@@ -161,20 +163,20 @@ export struct SettingsPanel {
     }.width('100%').padding(0).borderRadius(22).backgroundColor(this.p.surface).onClick(() => this.open('DSH 服务'))
     Column() {
       this.preference('外观设置', $r('sys.symbol.paintpalette_fill'), '#E85771',
-        this.mode === 'system' ? '跟随系统' : (this.mode === 'dark' ? '深色' : '浅色'))
+        () => this.mode === 'system' ? '跟随系统' : (this.mode === 'dark' ? '深色' : '浅色'))
       this.separator()
-      this.preference('终端', $r('sys.symbol.code'), '#475565', this.terminalSize + ' fp')
+      this.preference('终端', $r('sys.symbol.code'), '#475565', () => this.terminalSize + ' fp')
     }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
     Column() {
       this.preference('后台与休眠', $r('sys.symbol.moon_fill'), '#7562DB')
       this.separator()
       this.preference('性能与资源', $r('sys.symbol.square_stack_3d_fill'), '#14996D',
-        this.info && this.online ? this.info.cpus + ' 核 · ' + (this.info.memoryBytes / 1073741824).toFixed(1) + ' GiB' : '')
+        () => this.info && this.online ? this.info.cpus + ' 核 · ' + (this.info.memoryBytes / 1073741824).toFixed(1) + ' GiB' : '')
       this.separator()
-      this.preference('启动耗时', $r('sys.symbol.timer'), '#ED821D', this.totalMs ? this.totalMs + ' ms' : '')
+      this.preference('启动耗时', $r('sys.symbol.timer'), '#ED821D', () => this.totalMs ? this.totalMs + ' ms' : '')
     }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
     Column() {
-      this.preference('关于 DSH Linux', $r('sys.symbol.info_circle'), '#2876EF', this.version)
+      this.preference('关于 DSH Linux', $r('sys.symbol.info_circle'), '#2876EF', () => this.version)
     }.width('100%').borderRadius(22).clip(true)
   }
 
@@ -199,18 +201,18 @@ export struct SettingsPanel {
   resources() {
     if (this.info && this.online) {
       Column({ space: 6 }) {
-        this.item('系统', this.info.distribution + ' · ' + this.info.architecture)
-        this.item('内核', this.info.kernel)
-        this.item('CPU', this.info.cpus + ' 核')
-        this.item('已用内存', Math.round(this.info.memoryUsedBytes / 1048576) + ' / ' +
-          Math.round(this.info.memoryBytes / 1048576) + ' MiB')
+        this.item('系统', () => this.info!.distribution + ' · ' + this.info!.architecture)
+        this.item('内核', () => this.info!.kernel)
+        this.item('CPU', () => this.info!.cpus + ' 核')
+        this.item('已用内存', () => Math.round(this.info!.memoryUsedBytes / 1048576) + ' / ' +
+          Math.round(this.info!.memoryBytes / 1048576) + ' MiB')
         Progress({ value: this.info.memoryUsedBytes, total: this.info.memoryBytes })
           .width('100%').color(this.p.accent).backgroundColor(this.p.border)
-        this.item('已用磁盘', (this.info.usedBytes / 1073741824).toFixed(2) + ' / ' +
-          (this.info.totalBytes / 1073741824).toFixed(2) + ' GiB')
+        this.item('已用磁盘', () => (this.info!.usedBytes / 1073741824).toFixed(2) + ' / ' +
+          (this.info!.totalBytes / 1073741824).toFixed(2) + ' GiB')
         Progress({ value: this.info.usedBytes, total: this.info.totalBytes })
           .width('100%').color(this.p.accent).backgroundColor(this.p.border)
-        this.item('可用磁盘', (this.info.freeBytes / 1073741824).toFixed(2) + ' GiB')
+        this.item('可用磁盘', () => (this.info!.freeBytes / 1073741824).toFixed(2) + ' GiB')
       }.padding(16).borderRadius(20).backgroundColor(this.p.raised)
     } else {
       this.note(this.online ? '正在读取系统信息…' : 'Linux 就绪后可查看当前用量。')
@@ -231,21 +233,21 @@ export struct SettingsPanel {
     } else if (this.current() === '启动耗时') {
       this.section(this.restartSample ? '最近一次重启服务' : '本次启动')
       if (!this.restartSample) {
-        this.item('镜像准备', this.diskMs ? this.diskMs + ' ms' : '—')
-        this.item('Linux', this.linuxMs ? this.linuxMs + ' ms' : '—')
+        this.item('镜像准备', () => this.diskMs ? this.diskMs + ' ms' : '—')
+        this.item('Linux', () => this.linuxMs ? this.linuxMs + ' ms' : '—')
       }
-      this.item('DSH', this.serviceMs ? this.serviceMs + ' ms' : '—')
-      this.item('页面加载', this.pageMs ? this.pageMs + ' ms' : '—')
+      this.item('DSH', () => this.serviceMs ? this.serviceMs + ' ms' : '—')
+      this.item('页面加载', () => this.pageMs ? this.pageMs + ' ms' : '—')
       Divider().color(this.p.border)
-      this.item('合计', this.totalMs ? this.totalMs + ' ms' : '—')
+      this.item('合计', () => this.totalMs ? this.totalMs + ' ms' : '—')
       if (this.resumeNote) { this.note(this.resumeNote) }
     } else if (this.current() === 'DSH 服务') {
-      this.item('DeepSeek Harness', this.status)
+      this.item('DeepSeek Harness', () => this.status)
       if (this.canReload) { this.action('重新连接页面', this.reload) }
       if (this.online) {
         if (this.phase === 'ready' || this.phase === 'starting') {
           this.action('重启服务', () => this.confirm(true))
-          this.action('停止服务', () => this.confirm(false), true, true)
+          this.action('停止服务', () => this.confirm(false), () => true, true)
           this.note('重启或停止服务会中断当前对话任务，独立终端会继续运行。')
         } else if (this.phase !== 'stopping') {
           this.action('启动服务', this.retry)
@@ -256,7 +258,7 @@ export struct SettingsPanel {
       this.note(this.notice)
       this.section('休眠 Linux')
       this.note('暂停对话与终端任务并返回桌面。重新打开时会尝试从内存恢复，系统回收进程后需要冷启动。')
-      this.action('休眠 Linux', this.sleep, this.canSleep)
+      this.action('休眠 Linux', this.sleep, () => this.canSleep)
       if (!this.canSleep) { this.note('请等待服务和页面可用，并完成文件传输。') }
       if (this.resumeNote) { this.note(this.resumeNote) }
     } else if (this.current() === '终端') {
@@ -279,7 +281,7 @@ export struct SettingsPanel {
       this.section('历史输出')
       this.note('查看较早输出时会暂停跟随。长按选取文字，点「到底」回到最新输出。')
     } else if (this.current() === '关于 DSH Linux') {
-      this.item('DSH Linux', this.version)
+      this.item('DSH Linux', () => this.version)
       this.note('基于 HarmoSail 和 DeepSeek Harness 的第三方客户端。')
       this.row('隐私说明', '查看说明或撤回同意')
       this.row('开源许可', '应用与运行库')
@@ -289,7 +291,7 @@ export struct SettingsPanel {
         this.getUIContext().showAlertDialog({ title: '撤回同意并退出？', message: '运行中的任务会中断，已保存的数据不会被删除。',
           primaryButton: { value: '取消', action: () => {} },
           secondaryButton: { value: '退出', action: this.revoke } });
-      }, true, true)
+      }, () => true, true)
     } else if (this.current() === '开源许可') {
       this.row('DeepSeek Harness', '', 'dsh-LICENSE.txt')
       this.row('HarmoSail / DSH Linux', '', 'GPL-2.0.txt')

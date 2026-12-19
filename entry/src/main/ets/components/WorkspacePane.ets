@@ -149,11 +149,11 @@ export struct WorkspacePane {
   }
 
   @Builder
-  tool(icon: Resource, label: string, run: () => void, enabled: boolean = true) {
+  tool(icon: Resource, label: string, run: () => void, requiresParent: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph(icon).fontSize(20).fontColor([this.p.accent])
     }.width(40).height(40).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
-      .accessibilityText(label).enabled(enabled).onClick(run)
+      .accessibilityText(label).enabled(!this.busy && (!requiresParent || this.folder.path !== '/')).onClick(run)
   }
 
   @Builder
@@ -181,10 +181,12 @@ export struct WorkspacePane {
     Row({ space: 4 }) {
       Text('文件').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
       Blank()
-      this.tool($r('sys.symbol.arrow_clockwise'), '刷新目录', () => this.go(this.folder.path), !this.busy)
-      this.tool(this.folder.hidden ? $r('sys.symbol.eye_slash') : $r('sys.symbol.eye'),
-        this.folder.hidden ? '隐藏点文件' : '显示隐藏项目',
-        () => this.browse(this.folder.path, !this.folder.hidden), !this.busy)
+      this.tool($r('sys.symbol.arrow_clockwise'), '刷新目录', () => this.go(this.folder.path))
+      if (this.folder.hidden) {
+        this.tool($r('sys.symbol.eye_slash'), '隐藏点文件', () => this.browse(this.folder.path, false))
+      } else {
+        this.tool($r('sys.symbol.eye'), '显示隐藏项目', () => this.browse(this.folder.path, true))
+      }
       Button('导入').height(36).padding({ left: 16, right: 16 }).margin({ left: 4 })
         .fontWeight(FontWeight.Medium).fontSize(15).fontColor(this.p.onAccent).backgroundColor(this.p.accent)
         .enabled(!this.busy && this.folder.writable).accessibilityText('从手机导入到当前目录')
@@ -200,8 +202,7 @@ export struct WorkspacePane {
         .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.compact = Number(next.width) < 328; })
     }
     Row() {
-      this.tool($r('sys.symbol.arrow_up'), '上一级目录', () => this.go(parentPath(this.folder.path)),
-        !this.busy && this.folder.path !== '/')
+      this.tool($r('sys.symbol.arrow_up'), '上一级目录', () => this.go(parentPath(this.folder.path)), true)
       Scroll(this.pathScroll) {
         Row() {
           ForEach(this.crumbs, (item: Place, index: number) => {
@@ -235,8 +236,11 @@ export struct WorkspacePane {
           { value: '名称降序', action: () => this.sortBy('名称降序') },
           { value: '类型', action: () => this.sortBy('类型') }
         ])
-      this.tool(this.grid ? $r('sys.symbol.list_bullet') : $r('sys.symbol.square_grid_2x2'),
-        this.grid ? '切换到列表' : '切换到网格', () => { this.grid = !this.grid; })
+      if (this.grid) {
+        this.tool($r('sys.symbol.list_bullet'), '切换到列表', () => { this.grid = false; })
+      } else {
+        this.tool($r('sys.symbol.square_grid_2x2'), '切换到网格', () => { this.grid = true; })
+      }
     }.width('100%').height(44)
     Text(this.count + ' 项' + (this.folder.hidden ? ' · 含隐藏项目' : '') +
       (!this.folder.writable && !this.hint && !this.busy ? ' · 只读' : ''))
