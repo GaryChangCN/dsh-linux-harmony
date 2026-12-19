@@ -214,29 +214,75 @@ class WebRelay(unittest.TestCase):
         for name in ('barrier.cjs', 'bridge.py'):
             (root/name).write_text((fixture/name).read_text().replace('/run/', tmp + '/'))
         status = root/'checkpoint-status'
-        status.write_text('0 web\n1 restore 0\n')
-        env = dict(HOME=tmp, PATH=os.environ['PATH'], DSH_HOME=tmp+'/.dsh', NO_COLOR='1',
+        env = dict(PATH=os.environ['PATH'], NO_COLOR='1',
                    NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
         command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--no-open', '--host',
                    '127.0.0.1', '--port', '8080', '--public-url', 'http://127.0.0.1:8080',
                    '--trusted-host', '127.0.0.1:8080']
-        relay = sp.Popen([sys.executable, '-ISB', 'bridge.py'], cwd=root, stdout=sp.PIPE)
-        self.addCleanup(relay.stdout.close)
-        self.addCleanup(relay.wait, timeout=5)
-        self.addCleanup(relay.kill)
-        child = sp.Popen(command, env=env, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        self.addCleanup(child.wait, timeout=5)
-        self.addCleanup(child.kill)
+        def start_relay():
+            status.write_text('0 web\n1 restore 0\n')
+            proc = sp.Popen([sys.executable, '-ISB', 'bridge.py'], cwd=root, stdout=sp.PIPE)
+            self.addCleanup(proc.stdout.close)
+            self.addCleanup(proc.wait, timeout=5)
+            self.addCleanup(proc.kill)
+            return proc
 
-        def wait_for(path):
+        def start_web(home):
+            args = dict(env, HOME=str(home), DSH_HOME=str(home/'.dsh'))
+            proc = sp.Popen(command, env=args, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            self.addCleanup(proc.wait, timeout=5)
+            self.addCleanup(proc.kill)
+            return proc
+
+        def wait_for(path, child):
             end = time.monotonic() + 30
             while not path.exists():
                 if child.poll() is not None or relay.poll() is not None or time.monotonic() >= end:
                     self.fail('missing Web checkpoint stage ' + path.name)
                 time.sleep(.05)
 
-        wait_for(route/'broker')
-        wait_for(root/'before')
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
+
+        def release(home, child, old_url=None):
+            (root/'checkpoint-release').touch()
+            wait_for(route/'connected', child)
+            self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening')))
+            self.assertTrue((home/'before').read_bytes() == (home/'after').read_bytes())
+            with status.open('a') as log:
+                log.write('2 proof 1\n')
+                log.flush()
+                self.assertFalse(select.select([relay.stdout], [], [], .2)[0])
+                client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
+                try:
+                    client.request('GET', '/')
+                    self.assertEqual(client.getresponse().status, 401)
+                finally:
+                    client.close()
+                log.write('3 http 401\n4 done\n')
+            self.assertTrue(select.select([relay.stdout], [], [], 6)[0])
+            url = relay.stdout.readline().decode().strip()
+            self.assertTrue(url.startswith('http://127.0.0.1:8080/?token='))
+            if old_url:
+                self.assertFalse(url == old_url)
+                # Don't include either launch address in assertion output.
+                stale = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
+                try:
+                    stale.request('GET', '/?' + old_url.partition('?')[2])
+                    self.assertEqual(stale.getresponse().status, 401)
+                finally:
+                    stale.close()
+            try:
+                with opener.open(url, timeout=5) as page:
+                    valid = page.status == 200 and 'token=' not in page.geturl() and b'<html' in page.read().lower()
+            except Exception:
+                self.fail('local Web handoff failed')
+            self.assertTrue(valid)
+            return url
+
+        relay = start_relay()
+        child = start_web(root)
+        wait_for(route/'broker', child)
+        wait_for(root/'before', child)
         self.assertFalse((root/'after').exists())
         # Initialization has completed, but neither a client nor the broker
         # should be able to reach this instance before the restore gate.
@@ -245,41 +291,14 @@ class WebRelay(unittest.TestCase):
             check.bind(('127.0.0.1', 8080))
             check.listen(1)
         self.assertFalse((route/'connected').exists())
-        (root/'checkpoint-release').touch()
-        wait_for(route/'connected')
-        self.assertTrue(all((route/name).is_dir() for name in ('returned', 'listening')))
-        self.assertTrue((root/'before').read_bytes() == (root/'after').read_bytes())
-        with status.open('a') as log:
-            log.write('2 proof 1\n')
-            log.flush()
-            self.assertFalse(select.select([relay.stdout], [], [], .2)[0])
-            client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
-            try:
-                client.request('GET', '/')
-                self.assertEqual(client.getresponse().status, 401)
-            finally:
-                client.close()
-            log.write('3 http 401\n4 done\n')
-        self.assertTrue(select.select([relay.stdout], [], [], 6)[0])
-        url = relay.stdout.readline().decode().strip()
-        self.assertTrue(url.startswith('http://127.0.0.1:8080/?token='))
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
-        try:
-            with opener.open(url, timeout=5) as page:
-                valid = page.status == 200 and 'token=' not in page.geturl() and b'<html' in page.read().lower()
-        except Exception:
-            self.fail('local Web handoff failed')
-        self.assertTrue(valid)
+        url = release(root, child)
         # A clean second initialization must reach the same closed-listener
         # barrier without taking the first service's port or touching its HOME.
         other = root/'standby'
         other.mkdir()
-        other_env = dict(env, HOME=str(other), DSH_HOME=str(other/'.dsh'))
         (root/'checkpoint-release').unlink()
-        standby = sp.Popen(command, env=other_env, cwd=other, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-        self.addCleanup(standby.wait, timeout=5)
-        self.addCleanup(standby.kill)
-        wait_for(other/'before')
+        standby = start_web(other)
+        wait_for(other/'before', standby)
         self.assertIsNone(standby.poll())
         self.assertFalse((other/'after').exists())
         self.assertNotEqual((root/'before').read_bytes(), (other/'before').read_bytes())
@@ -287,6 +306,15 @@ class WebRelay(unittest.TestCase):
             self.assertEqual(page.status, 200)
         relay.terminate()
         self.assertEqual(child.wait(timeout=8), 0)
+
+        relay.wait(timeout=5)
+        route.rename(root/'old-route')
+        route.mkdir()
+        relay = start_relay()
+        wait_for(route/'broker', standby)
+        release(other, standby, url)
+        relay.terminate()
+        self.assertEqual(standby.wait(timeout=8), 0)
 
 
 class Roundtrip(unittest.TestCase):
@@ -350,3 +378,19 @@ class InterruptedWaits(unittest.TestCase):
             binary = Path(temp)/'wait-test'
             sp.run(['cc', '-Wall', '-Werror', '-pthread', '-O2', source, '-o', binary], check=True)
             sp.run([binary], check=True, timeout=10)
+
+
+class GuestCheckpointReport(unittest.TestCase):
+    def test_only_complete_sanitized_sequences(self):
+        spec = importlib.util.spec_from_file_location('smoke', Path(__file__).with_name('guest-smoke.py'))
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n5 done\n'
+        restored = b'1 restore 0\r\n2 proof 1\r\n3 http 401\r\n4 done\r\n'
+        self.assertEqual(smoke.checkpoint_events(saved, True)['saved'], 4)
+        self.assertEqual(smoke.checkpoint_events(b'private\n' + restored, False),
+                         {'restore 0': 1, 'proof 1': 2, 'http 401': 3, 'done': 4})
+        for invalid in (restored.replace(b'401', b'404'), restored.replace(b'proof 1', b'proof 0'),
+                        restored.replace(b'3 http', b'9 http'), saved):
+            with self.assertRaises(RuntimeError):
+                smoke.checkpoint_events(invalid, False)

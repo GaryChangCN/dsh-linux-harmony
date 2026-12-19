@@ -14,7 +14,27 @@ import time
 import urllib.request
 
 
-def boot(runner, library, disk, sample, timings):
+def checkpoint_events(data, saving):
+    # PTY echo, prompts and unrelated serial output never enter the report.
+    events = {}
+    for line in data.splitlines():
+        match = re.fullmatch(rb'(\d+) (location initialized|threads \d+|prepared|dump 0|saved|'
+                             rb'restore 0|proof 1|http 401|done)', line)
+        if match:
+            events[match[2].decode()] = int(match[1])
+    tags = list(events)
+    if saving:
+        if len(tags) != 6 or not re.fullmatch(r'threads [1-9]\d+', tags[1]):
+            raise RuntimeError('Missing initialized multithreaded checkpoint')
+        expected = ['location initialized', tags[1], 'prepared', 'dump 0', 'saved', 'done']
+    else:
+        expected = ['restore 0', 'proof 1', 'http 401', 'done']
+    if tags != expected or list(events.values()) != sorted(events.values()):
+        raise RuntimeError('Incomplete checkpoint sequence')
+    return events
+
+
+def boot(runner, library, disk, sample, timings, checkpoint=False):
     env = dict(os.environ, HARMOSAIL_DATA_DIR=str(disk.parent), HARMOSAIL_TEST_STARTER=disk.name,
                HARMOSAIL_TEST_MAX_RAM='1', LD_LIBRARY_PATH=str(library.parent)+':'+str(runner.parent))
     record = timings[sample] = {}
@@ -74,11 +94,18 @@ def boot(runner, library, disk, sample, timings):
                 return event
             raise TimeoutError('Guest timed out at '+kind)
 
-        def command(script):
+        def command(script, seconds=60):
             # Marker split across printf arguments to exclude terminal echo.
             script += ' && printf "UML_%s\\n" PASS || printf "UML_%s\\n" FAIL\r'
             send('write', data=base64.b64encode(script.encode()).decode())
-            return wait('output', 60, b'UML_PASS')
+            return wait('output', seconds, b'UML_PASS')
+
+        def checkpoint_status(name, saving):
+            # The standby report appears only after the first Web handoff.
+            data = command(f'f=/run/checkpoint-{name}; '
+                           "until grep -Eq ' (done|failure .*|unsupported layout)$' \"$f\" 2>/dev/null; "
+                           'do sleep 1; done; cat "$f"', 360)
+            return checkpoint_events(data, saving)
 
         def web(restart=False):
             prefix = 'restart_' if restart else ''
@@ -105,6 +132,15 @@ def boot(runner, library, disk, sample, timings):
         try:
             wait('ready', 120)
             mark('linux_ms', start)
+            if checkpoint:
+                token = None if sample == 'prepare' else web()
+                send('open')
+                wait('opened', 30)
+                record['status'] = checkpoint_status('status', sample == 'prepare')
+                if sample == 'resume1':
+                    record['standby'] = checkpoint_status('next', True)
+                command('sync')
+                return token
             token = web()
             send('system_info')
             info = wait('system_info', 15)['info']
@@ -138,6 +174,20 @@ def boot(runner, library, disk, sample, timings):
 def main():
     runner, library, image, report = (Path(x).resolve() for x in sys.argv[1:5])
     timings = {}
+    if sys.argv[5:] == ['--checkpoint']:
+        with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
+            disk = Path(tmp)/'harmosail-vm-dsh-checkpoint.erofs'
+            os.link(image, disk)
+            previous = None
+            for sample in ('prepare', 'resume1', 'resume2'):
+                try:
+                    current = boot(runner, library, disk, sample, timings, checkpoint=True)
+                    if previous and previous == current:
+                        raise RuntimeError('Expected a new DSH launch token')
+                    previous = current
+                finally:
+                    report.write_text(json.dumps(timings))
+        return
     if len(sys.argv) == 6:
         # Pair trials on one runner, with a fresh writable disk each time.
         wide = Path(sys.argv[5]).resolve()

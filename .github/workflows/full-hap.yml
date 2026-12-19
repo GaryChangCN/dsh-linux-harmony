@@ -58,7 +58,7 @@ jobs:
           if [[ "${{ inputs.component }}" == alpine || "${{ inputs.component }}" == web ]]; then sudo apt-get install -y erofs-utils zstd; exit; fi
           sudo apt-get install -y clang llvm lld flex bison bc libelf-dev libssl-dev musl-tools cpio libglib2.0-dev e2fsprogs erofs-utils squashfs-tools genisoimage dosfstools exfatprogs libdrm-dev meson ninja-build python3-yaml libegl-dev libgles-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers python3-mako libwayland-dev plasma-wayland-protocols python3-asn1crypto python3-cryptography debootstrap debian-archive-keyring gdisk zstd >>"$RUNNER_TEMP/private/dependencies.log" 2>&1
       - name: Add checkpoint options to the disposable kernel checkout
-        if: inputs.checkpoint && inputs.component == 'kernel'
+        if: inputs.checkpoint && (inputs.component == 'kernel' || inputs.component == 'all')
         run: |
           cat kernel/checkpoint.fragment >> third_party/HarmoSail/kernel/uml/full/kernel.fragment
           # Applied after verification of the exact upstream Linux tree.
@@ -75,7 +75,7 @@ jobs:
           "$RUNNER_TEMP/uml/test-boot" >"$RUNNER_TEMP/private/boot.log" 2>&1
           if [[ -n "${alpine:-}" ]]; then wait "$alpine"; fi
       - name: Verify guest process checkpoint settings
-        if: inputs.checkpoint && inputs.component == 'kernel'
+        if: inputs.checkpoint && (inputs.component == 'kernel' || inputs.component == 'all')
         run: |
           for option in CHECKPOINT_RESTORE PROC_PAGE_MONITOR UNIX_DIAG INET_DIAG MEMBARRIER; do
             grep -Fx "CONFIG_$option=y" "$RUNNER_TEMP/uml/full-kbuild/.config"
@@ -96,7 +96,7 @@ jobs:
         run: |
           bash rootfs/build.sh "$RUNNER_TEMP/image"
       - name: Prepare an isolated checkpoint test image
-        if: inputs.checkpoint && inputs.component == 'alpine'
+        if: inputs.checkpoint && (inputs.component == 'alpine' || inputs.component == 'all')
         run: |
           cd "$GITHUB_WORKSPACE"
           root="$RUNNER_TEMP/image/root"
@@ -125,7 +125,7 @@ jobs:
           git -C upstream apply "$PWD/third_party/kernarium/patches/aot-elf-view.patch"
           sudo python3 scripts/build-debian-aot.py "$root" "$RUNNER_TEMP/image/alpine.erofs" upstream "$RUNNER_TEMP/image/pack" --libraries "$RUNNER_TEMP/elf.list" --bind-direct-pages
       - name: Identify the disposable disk
-        if: inputs.checkpoint && inputs.component == 'alpine'
+        if: inputs.checkpoint && (inputs.component == 'alpine' || inputs.component == 'all')
         run: sudo touch "$RUNNER_TEMP/image/pack/checkpoint-test" "$RUNNER_TEMP/image/pack/checkpoint-web"
       - name: Seal image and signed-page inputs
         if: inputs.component == 'alpine' || inputs.component == 'all'
@@ -148,7 +148,10 @@ jobs:
           u="$RUNNER_TEMP/uml"
           lib="$RUNNER_TEMP/guest/libharmosail_linux.so"
           variants=()
-          if [[ "${{ inputs.compare_cache }}" == true ]]; then
+          if [[ "${{ inputs.checkpoint }}" == true ]]; then
+            python3 scripts/engine.py "$u/artifact/full/sdk" "$lib"
+            variants+=(--checkpoint)
+          elif [[ "${{ inputs.compare_cache }}" == true ]]; then
             python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
             wide="$RUNNER_TEMP/wide/libharmosail_linux.so"
             python3 scripts/engine.py "$u/artifact/full/sdk" "$wide"
@@ -171,7 +174,7 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
       - name: Prepare optional HarmonyOS toolchain
-        if: inputs.component == 'all'
+        if: inputs.component == 'all' && !inputs.checkpoint
         env:
           CLI_URL: ${{ secrets.HARMOSAIL_PERF_CLI_URL }}
         run: |
@@ -185,14 +188,14 @@ jobs:
           echo "DEVECO_HOME=$RUNNER_TEMP/harmony/command-line-tools" >> "$GITHUB_ENV"
           echo "DEVECO_SDK_HOME=$RUNNER_TEMP/harmony/command-line-tools/sdk" >> "$GITHUB_ENV"
       - name: Cross-link and package unsigned HAP
-        if: inputs.component == 'all' && !inputs.compare_cache && env.DEVECO_HOME != ''
+        if: inputs.component == 'all' && !inputs.checkpoint && !inputs.compare_cache && env.DEVECO_HOME != ''
         run: |
           python3 scripts/link.py "$RUNNER_TEMP/uml/artifact/full/sdk" "$RUNNER_TEMP/image"
           export PATH="$DEVECO_HOME/bin:$DEVECO_HOME/tool/node/bin:$PATH"
           python3 scripts/build.py --runtime .work/linked/runtime.zip
           bash scripts/seal.sh hap -C .work/packages DSHLinux-unsigned.hap DSHLinux-unsigned.hap.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.component == 'all' && !inputs.compare_cache && env.DEVECO_HOME != ''
+        if: inputs.component == 'all' && !inputs.checkpoint && !inputs.compare_cache && env.DEVECO_HOME != ''
         with:
           name: hap
           path: ${{ runner.temp }}/hap.cms
