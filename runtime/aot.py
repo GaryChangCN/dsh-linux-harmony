@@ -16,6 +16,14 @@ def targets(root):
                     'usr/lib/libzstd.so*','usr/lib/liblzma.so*','lib/libz.so*','usr/lib/libbrotli*.so*',
                     'usr/lib/libexpat.so*','usr/lib/libcares.so*','usr/lib/libsqlite3.so*',
                     'opt/dsh/aot/*.node', 'opt/dsh/node_modules/**/*.node'))
+    # Only the disposable image has this private CRIU installation. Keep
+    # its loader, dependencies and Python startup extensions in the same
+    # signed-page pack as the exact image that supplies them.
+    if (root/'opt/checkpoint/criu').is_file():
+        patterns.extend(('opt/checkpoint/criu', 'opt/checkpoint/*.so*'))
+        for module in ('_posixsubprocess', '_socket', '_hashlib', '_json', '_struct',
+                       '_blake2', 'binascii', 'fcntl', 'select', 'termios', 'math'):
+            patterns.append(f'usr/lib/python3.*/lib-dynload/{module}.*.so')
     for pattern in patterns:
         for path in sorted(root.glob(pattern)):
             if path.is_symlink() or not path.is_file():

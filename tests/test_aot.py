@@ -17,6 +17,22 @@ from audit import check_records, REQUIRED
 
 
 class Aot(unittest.TestCase):
+    def test_checkpoint_native_tools_only_on_experimental_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'opt/dsh').mkdir(parents=True)
+            (root/'opt/dsh/commands.list').write_text('')
+            files = ['opt/checkpoint/ld-linux-aarch64.so.1', 'opt/checkpoint/libc.so.6',
+                     'usr/lib/python3.14/lib-dynload/_socket.cpython-314-aarch64-linux-musl.so']
+            elf = b'\x7fELF\x02\x01'+bytes(12)+b'\xb7\x00'
+            for name in files:
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                (root/name).write_bytes(elf)
+            self.assertEqual(list(targets(root)), [])
+            (root/'opt/checkpoint/criu').write_bytes(elf)
+            (root/'opt/checkpoint/bridge.py').write_text('#!/usr/bin/python3')
+            self.assertCountEqual(targets(root), files + ['opt/checkpoint/criu'])
+
     def test_embedded_executable_records(self):
         files = sorted(REQUIRED | {'libpython3.14.so'})
         blob = bytearray((len(files)+1)*4096)
