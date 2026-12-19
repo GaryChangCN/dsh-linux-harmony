@@ -325,6 +325,9 @@ class WebRelay(unittest.TestCase):
     def test_malformed_schedule_cannot_be_replaced_by_an_empty_scheduler(self):
         self.run_profile([0], blocked=('storages/schedule.json', b'{"unit":'))
 
+    def test_malformed_workspace_blocks_reopen_without_replacing_data(self):
+        self.run_profile([0], blocked=('storages/workspace.json', b'{"unit":'))
+
     def test_explicitly_disabled_storage_stays_disabled(self):
         self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
 
@@ -443,6 +446,7 @@ module.exports = async (ctx, docs) => {
                     wait_for('profile')
                     self.assertEqual((route/'profile').read_text(), str(stage))
                     self.assertTrue((route/'configured').is_dir() and (route/'reloaded').is_dir())
+                    self.assertEqual((route/'reopened').is_dir(), stage not in (3, 4))
                     self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4)
                     if not stage:
                         wait_for('connected')

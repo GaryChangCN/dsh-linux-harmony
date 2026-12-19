@@ -72,8 +72,7 @@ function defaults() {
 // The built-in theme exposes live settings. Apply a lone theme override
 // through the Loader without resolving every package again. For changes to
 // the bundle, global patches, plugin selection or other rows, use full HMR.
-async function applyTheme(profile) {
-  const { loadOptionalPatches } = require('node:module').createRequire(process.argv[1])('@deepseek-ai/dsh-app-boot')
+async function applyTheme(profile, loadOptionalPatches) {
   const patches = loadOptionalPatches('dsh', profile.patchPath)
   if (patches?.length !== 1) return false
   const patch = patches[0]
@@ -106,19 +105,47 @@ async function parkStorage() {
   if (entries.some(e => e.fiber?.state !== 2 || e.options.disabled !== undefined)) {
     throw Error('unexpected storage state')
   }
-  await Promise.all(entries.map(e => e.update({ disabled: true })))
-  await loader.await()
+  // Keep the blank services and their dependents alive. Close both data
+  // handles *before* the checkpoint, while HOME is still the empty tmpfs.
+  const fromDsh = require('node:module').createRequire(process.argv[1])
+  const { Service } = fromDsh('@deepseek-ai/cordis')
+  const { projectionCacheDomainSpec } = fromDsh('@deepseek-ai/dsh-session-projection-cache')
+  const { loadOptionalPatches } = fromDsh('@deepseek-ai/dsh-app-boot')
   const domains = context.get('storageDomain')
+  const workspace = context.get('workspaceRegistry')
+  const cache = context.get('sessionProjectionCache')
+  const blank = domains.get('workspace')
+  const projections = domains.get('session_projcache')
+  if (!workspace || !cache || typeof workspace[Service.init] !== 'function' ||
+      blank.table('workspaces').size || projections.table('sessions').size ||
+      [workspace.entities, workspace.headers, workspace.sessionPaths, workspace.missingSessionPaths,
+        workspace.invalidSessionPaths, cache.dirty].some(index => index.size !== 0)) {
+    throw Error('nonempty template')
+  }
+  await Promise.all([blank.close(), projections.close()])
   const schedule = domains.get('schedule')
   if (domains.domains.size !== 1 || !schedule || schedule.table('tasks').size !== 0 ||
       schedule.unit.path !== process.env.DSH_HOME + '/storages/schedule.json' ||
       schedule.unit.inFlight.size !== 0 ||
-      context.get('workspaceRegistry') || context.get('sessionProjectionCache') ||
       !context.get('connection')) throw Error('unexpected template data')
-  return schedule.unit.path
+  async function reopen() {
+    if (workspace.entities !== context.get('workspaceRegistry').entities ||
+        cache.dirty !== context.get('sessionProjectionCache').dirty ||
+        domains.domains !== context.get('storageDomain').domains) throw Error('storage changed')
+    // Run the original workspace loader, including recovery and validation.
+    // Its old cleanup is idempotent. The cache already owns its event
+    // listeners, so only rebind the table and register the new close effect.
+    const domain = await domains.open(projectionCacheDomainSpec)
+    cache.ctx.effect(() => () => domain.close(), 'sessionProjectionCache.domainClose')
+    cache.table = domain.table('sessions')
+    await workspace[Service.init]()
+    if (!domains.get('workspace') || domains.get('session_projcache') !== domain) throw Error('storage missing')
+    mark('reopened')
+  }
+  return { schedulePath: schedule.unit.path, reopen, loadOptionalPatches }
 }
 
-async function reload(files, schedulePath) {
+async function reload(files, { schedulePath, reopen, loadOptionalPatches }) {
   process.chdir(process.env.HOME)
   const profile = context.get('profileContext')
   fs.mkdirSync(profile.dir, { recursive: true, mode: 0o700 })
@@ -136,7 +163,7 @@ async function reload(files, schedulePath) {
   await hmr.runExclusive(async () => {
     const credentials = context.get('credentials')
     await credentials.enqueue(() => credentials.reconcileFromDisk())
-    const recompose = changed || (patchChanged && !await applyTheme(profile))
+    const recompose = changed || (patchChanged && !await applyTheme(profile, loadOptionalPatches))
     // Only ENOENT permits reuse. Permission and format errors must never
     // masquerade as an empty task list and later overwrite the user's file.
     const scheduleFile = fs.lstatSync(schedulePath, { throwIfNoEntry: false })
@@ -144,6 +171,8 @@ async function reload(files, schedulePath) {
     const reloadSchedule = recompose || scheduleFile !== undefined
     const scheduler = [...loader.entries()].find(e => e.id === 'include:schedule')
     if (reloadSchedule) {
+      await Promise.all(consumers(loader).map(e => e.update({ disabled: true })))
+      await loader.await()
       await scheduler.update({ disabled: true })
       await loader.await()
       if (context.get('storageDomain').get('schedule')) throw Error('schedule still active')
@@ -155,9 +184,9 @@ async function reload(files, schedulePath) {
     mark('configured')
     // Full recomposition already applies the on-disk activation state.
     // Never override an explicit disable.
-    if (!recompose) {
-      const entries = consumers(loader)
-      if (reloadSchedule) entries.push(scheduler)
+    if (!reloadSchedule) await reopen()
+    else if (!recompose) {
+      const entries = [...consumers(loader), scheduler]
       await Promise.all(entries.map(e => e.update({ disabled: undefined })))
     }
     await loader.await()
@@ -173,7 +202,7 @@ async function resume(server, host) {
   hook.deregister()
   delete globalThis[defer]
   const files = defaults()
-  const schedulePath = await parkStorage()
+  const storage = await parkStorage()
   const key = crypto.randomBytes(32)
   function prove(file) {
     fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
@@ -186,7 +215,7 @@ async function resume(server, host) {
     if (++polls > 2000000) process.exit(1)
   }
   prove('after')
-  await reload(files, schedulePath)
+  await reload(files, storage)
   mark('reloaded')
   let phase = 0
   if (fs.existsSync(__dirname + '/profile-check.cjs') &&

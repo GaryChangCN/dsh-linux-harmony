@@ -19,6 +19,13 @@ module.exports = async function check(ctx, documents) {
   const key = 'deepseek-account-platform/default'
   const token = 'dsh_mock_checkpoint'
   const id = 'checkpoint-session'
+  // An unrelated synthetic cache slot exercises the persisted projection
+  // table without ever supplying cached answers to the conversation above.
+  const cache = ctx.get('sessionProjectionCache')
+  const identity = { formatVersion: 1, createdAt: 1, inheritedEventCount: 0, isSeeded: false }
+  const slot = 'checkpoint-projection'
+  const writeCache = val => ctx.get('storageDomain').get('session_projcache').table('sessions')
+    .put(slot, { identity, rows: { example: { ver: 1, seq: 0, val } } })
   const theme = () => settings.describe({ redactSecrets: true }).find(item => item.ns === 'ui-theme').value
   async function append(handle, seq) {
     const role = seq === 1 ? 'assistant' : 'user'
@@ -44,6 +51,8 @@ module.exports = async function check(ctx, documents) {
     assert.ok(!fs.existsSync(path.join(root, '.credentials.yaml')))
     fs.mkdirSync(cwd, { recursive: true })
     fs.writeFileSync(file, 'first', { flag: 'wx' })
+    assert.equal(cache.recordFor(slot, identity), undefined)
+    await writeCache('initial')
     const workspace = await registry.create(cwd, 'Checkpoint example')
     const session = ctx.get('sessions').prepare(id, { meta: { cwd } })
     const handle = await store.create(session.header)
@@ -63,6 +72,8 @@ module.exports = async function check(ctx, documents) {
   } else {
     assert.equal((await account.getState()).status, phase === 1 ? 'credential-stored' : 'signed-out')
     assert.equal(theme().fontSize, phase === 1 ? 17 : 16)
+    assert.equal(cache.recordFor(slot, identity)?.rows.example.val, phase === 1 ? 'initial' : 'updated')
+    assert.equal(cache.recordFor(slot, { ...identity, createdAt: 2 }), undefined)
     const workspace = registry.list().find(item => item.path === fs.realpathSync(cwd))
     assert.ok(workspace && workspace.sessionIds.includes(id))
     assert.equal(fs.readFileSync(file, 'utf8'), phase === 1 ? 'first' : 'updated')
@@ -81,6 +92,7 @@ module.exports = async function check(ctx, documents) {
     } finally { await handle.close() }
     if (phase === 1) {
       assert.ok((await credentials.readRecord(key))?.payload?.token === token)
+      await writeCache('updated')
       await credentials.deleteRecord(key)
       assert.equal((await account.getState()).status, 'signed-out')
       await settings.update('ui-theme', { fontSize: 16 })
