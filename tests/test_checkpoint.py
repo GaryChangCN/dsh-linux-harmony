@@ -26,6 +26,7 @@ class Checkpoint(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        self.home = root/'checkpoint-home'
         self.boot.base = root/'images'
         self.boot.result = root/'report'
         self.boot.gate = root/'release'
@@ -110,51 +111,65 @@ class Checkpoint(unittest.TestCase):
         def restore(image, action, *args):
             self.assertEqual((image, action), (self.image, 'restore'))
             (self.boot.route/'after').write_bytes(b'a'*64)
+            (self.boot.route/'profile').write_text('0')
             return True
 
         with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)) as mount, \
                 patch.object(self.boot, 'invoke', side_effect=restore) as tool, \
                 patch.object(self.boot, 'wait_for_web', return_value=True):
             for _ in range(12):
-                self.assertTrue(self.boot.restore(self.image))
+                self.assertTrue(self.boot.restore(self.image, self.home))
                 self.assertFalse(self.boot.gate.exists())
-                self.assertFalse(self.boot.restore(self.image))
+                self.assertFalse(self.boot.restore(self.image, self.home))
                 (self.boot.route/'after').unlink()  # fresh tmpfs
             self.assertEqual(tool.call_count, 12)
+            self.assertEqual(mount.call_count, 12)
+            mount.assert_called_with(['mount', '-o', 'bind', '/home/dsh', self.home], timeout=10)
         self.assertEqual(original, {f.name: f.read_bytes() for f in self.image.iterdir()})
 
     def test_failed_restore_leaves_image_and_gate_closed(self):
         with patch.object(Path, 'is_socket', return_value=True), \
                 patch.object(self.boot, 'invoke', return_value=False):
-            self.assertFalse(self.boot.restore(self.image))
+            self.assertFalse(self.boot.restore(self.image, self.home))
         self.assertTrue(self.saved.is_file())
         self.assertFalse(self.boot.gate.exists())
 
     def test_missing_broker_preserves_template(self):
         (self.boot.route/'broker').touch()
         with patch.object(self.boot, 'invoke') as tool, patch.object(self.boot.time, 'sleep'):
-            self.assertFalse(self.boot.restore(self.image))
+            self.assertFalse(self.boot.restore(self.image, self.home))
             tool.assert_not_called()
         self.assertTrue(self.saved.exists())
 
     def test_invalid_template_fails_closed(self):
         with patch.object(self.boot, 'invoke') as tool:
             with patch.object(self.boot, 'binding', return_value='changed'):
-                self.assertFalse(self.boot.restore(self.image))
+                self.assertFalse(self.boot.restore(self.image, self.home))
             (self.image/'inventory.img').write_bytes(b'')
-            self.assertFalse(self.boot.restore(self.image))
+            self.assertFalse(self.boot.restore(self.image, self.home))
             self.saved.unlink()
-            self.assertFalse(self.boot.restore(self.image))
+            self.assertFalse(self.boot.restore(self.image, self.home))
             tool.assert_not_called()
+
+    def test_mount_failure_never_releases_server(self):
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot, 'invoke', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=1)), \
+                patch.object(self.boot, 'wait_for_web') as check:
+            self.assertFalse(self.boot.restore(self.image, self.home))
+            self.assertFalse(self.boot.gate.exists())
+            check.assert_not_called()
 
     def test_wrong_proof_does_not_reach_http(self):
         def mismatch(*args):
             (self.boot.route/'after').write_bytes(b'b'*64)
             return True
         with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
                 patch.object(self.boot, 'invoke', side_effect=mismatch), \
                 patch.object(self.boot, 'wait_for_web') as check:
-            self.assertFalse(self.boot.restore(self.image))
+            self.assertFalse(self.boot.restore(self.image, self.home))
             check.assert_not_called()
 
     def test_only_prepare_once(self):
@@ -166,7 +181,8 @@ class Checkpoint(unittest.TestCase):
             self.boot.web_experiment()
             (self.boot.base/'unpublished').rename(self.image)
             for i in range(8):
-                self.boot.route = self.boot.base.parent/str(i)
+                self.boot.result = self.boot.base.parent/str(i)/'report'
+                self.boot.route = self.boot.result.parent
                 self.boot.route.mkdir()
                 self.boot.web_experiment()
             prepare.assert_called_once()
@@ -196,8 +212,12 @@ class Checkpoint(unittest.TestCase):
 
     def test_report_excludes_raw_errors(self):
         with patch.object(self.boot.sp, 'run') as command:
-            command.return_value.returncode = 1
-            (self.image/'dump.log').write_text('Error (test.c:42): Permission denied: private fixture')
+            def failure(args, **kwargs):
+                log = args[args.index('-o') + 1]
+                self.assertNotEqual(log.parent, self.image)
+                log.write_text('Error (test.c:42): Permission denied: private fixture')
+                return Mock(returncode=1)
+            command.side_effect = failure
             self.assertFalse(self.boot.invoke(self.image, 'dump'))
             self.assertEqual(command.call_args.kwargs['env']['CRIU_FAULT'], '135')
         text = self.boot.result.read_text()
@@ -208,6 +228,95 @@ class Checkpoint(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('DSH_TEST_BIN'), 'set DSH_TEST_BIN to run official dsh')
 class WebRelay(unittest.TestCase):
+    def test_persistent_profile_after_blank_template(self):
+        # Exercise the ordinary path without the offline fixture between
+        # seeding, modifying and verifying the persisted records.
+        self.run_profile([1, 0, 2, 0, 3, 4])
+
+    def test_invalid_credentials_block_handoff_without_rewriting(self):
+        self.run_profile([0], corrupt=True)
+
+    def run_profile(self, stages, corrupt=False):
+        fixture = Path(__file__).parent/'checkpoint'
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            root = Path(tmp)
+            home, profile = root/'home', root/'persistent'
+            profile.mkdir()
+            route = root/'checkpoint-web'
+            code = (fixture/'barrier.cjs').read_text().replace('/run/', tmp + '/')
+            code = code.replace('/home/dsh/Documents', str(root/'persistent-documents'))
+            (root/'barrier.cjs').write_text(code)
+            documents = root/'persistent-documents'
+            overlay = root/'workspace.yml'
+            overlay.write_text('- id: workspace-controller\n  config:\n    documentsDirectory: ' + str(documents) + '\n')
+            if corrupt:
+                secret = profile/'.dsh/.credentials.yaml'
+                secret.parent.mkdir()
+                secret.write_bytes(b'records: [')
+                secret.chmod(0o600)
+            env = dict(PATH=os.environ['PATH'], HOME=str(home), DSH_HOME=str(home/'.dsh'),
+                       NO_COLOR='1', DSH_TELEMETRY_DISABLED='1', NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
+            command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--patch', str(overlay),
+                       '--no-open', '--host', '127.0.0.1', '--port', '8080',
+                       '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
+
+            def records():
+                return {p: p.read_bytes() for base in (home, documents) for p in base.rglob('*')
+                        if p.is_file() and not p.is_symlink()}
+
+            for n, stage in enumerate(stages):
+                check = root/'profile-check.cjs'
+                if stage:
+                    shutil.copyfile(fixture/check.name, check)
+                else:
+                    check.unlink(missing_ok=True)
+                route.mkdir()
+                home.mkdir()
+                proc = sp.Popen(command, env=env, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                def wait_for(name):
+                    end = time.monotonic() + 30
+                    while not (route/name).exists():
+                        if proc.poll() is not None or time.monotonic() >= end:
+                            self.fail(f'profile check failed at {n} / {name}')
+                        time.sleep(.02)
+                relay = socket.socket(socket.AF_UNIX)
+                try:
+                    relay.bind(str(route/'broker'))
+                    relay.listen(1)
+                    wait_for('before')
+                    self.assertFalse((home/'.dsh/.credentials.yaml').exists())
+                    # Simulate the guest bind mount only after the clean barrier.
+                    home.rename(root/f'blank-{n}')
+                    profile.rename(home)
+                    if not stage:
+                        before = records()
+                    (root/'checkpoint-release').touch()
+                    if corrupt:
+                        self.assertNotEqual(proc.wait(timeout=15), 0)
+                        self.assertTrue((route/'after').exists())
+                        self.assertFalse((route/'profile').exists())
+                        self.assertFalse((route/'listening').exists())
+                        self.assertEqual((home/'.dsh/.credentials.yaml').read_bytes(), b'records: [')
+                        return
+                    wait_for('profile')
+                    self.assertEqual((route/'profile').read_text(), str(stage))
+                    if not stage:
+                        wait_for('connected')
+                        client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
+                        try:
+                            client.request('GET', '/')
+                            self.assertEqual(client.getresponse().status, 401)
+                        finally:
+                            client.close()
+                        self.assertTrue(before and before == records(), 'persisted data changed on reopen')
+                finally:
+                    relay.close()
+                    proc.kill()
+                    proc.wait()
+                (root/'checkpoint-release').unlink()
+                home.rename(profile)
+                route.rename(root/f'old-{n}')
+
     def test_real_web_waits_for_verification(self):
         # Exercise the real listener and relay locally. Only the boot and
         # restore events are simulated. No CRIU or guest privileges required.
@@ -446,11 +555,14 @@ class GuestCheckpointReport(unittest.TestCase):
     def test_only_complete_sanitized_sequences(self):
         smoke = self.smoke
         saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n'
-        restored = b'5 location template-0123456789abcdef\n6 restore 0\r\n7 proof 1\n8 http 401\r\n9 done\n'
+        restored = (b'5 location template-0123456789abcdef\n6 restore 0\r\n6 location home\n'
+                    b'7 location memory\n7 location profile-0\n7 proof 1\n8 http 401\r\n9 done\n')
         self.assertEqual(smoke.checkpoint_events(saved + restored, True)['saved'], 4)
         self.assertEqual(smoke.checkpoint_events(b'private\n' + restored, False)['done'], 9)
         for invalid in (restored.replace(b'401', b'404'), restored.replace(b'proof 1', b'proof 0'),
-                        restored.replace(b'8 http', b'5 http'), saved, saved + restored,
+                        restored.replace(b'profile-0', b'profile-1'), restored.replace(b'location home', b''),
+                        restored.replace(b'location memory', b''), restored.replace(b'8 http', b'5 http'),
+                        saved, saved + restored,
                         restored + restored, restored.split(b'\n', 1)[1]):
             with self.assertRaises(RuntimeError):
                 smoke.checkpoint_events(invalid, False)

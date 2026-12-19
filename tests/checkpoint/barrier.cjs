@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Only the isolated Web fixture uses this preload. No real user profile.
+// Only the isolated Web experiment uses this preload.
 process.env.CHOKIDAR_USEPOLLING = 'true'
 process.env.CHOKIDAR_INTERVAL = '1000'
 const net = require('node:net')
@@ -9,13 +9,14 @@ const { registerHooks } = require('node:module')
 const listen = net.Server.prototype.listen
 const route = '/run/checkpoint-web/'
 const pending = 'checkpoint-pending'
-let activate
+let activate, context
 
 // Do not snapshot the browser signing key, a launch token or an authenticated
 // URL. Only defer this pinned DSH version's BrowserAuth factory. Its normal
 // request checks, cookie format and token exchange still run after activation.
 const defer = Symbol.for('dsh.checkpoint.defer')
-globalThis[defer] = create => {
+globalThis[defer] = (create, ctx) => {
+  context = ctx
   if (activate) process.exit(1)
   let base
   activate = () => {
@@ -51,7 +52,7 @@ const hook = registerHooks({
     const factory = `return globalThis[Symbol.for('dsh.checkpoint.defer')]((secret, token) => {
       PROCESS_LAUNCH_TOKENS.set(processOwner, encodeBase64Url(token));
       return new BrowserAuth(processOwner, secret, maxAgeDays);
-    });`
+    }, processOwner);`
     return { format: 'module', shortCircuit: true, source: source.replace(original, factory) }
   }
 })
@@ -60,10 +61,48 @@ function mark(stage) {
   try { fs.mkdirSync(route + stage) } catch {}
 }
 
-function resume(server, host) {
+// Only copy generated bootstrap files from the blank profile. Never write
+// a template copy of a user-owned file over a newer version on disk.
+function defaults() {
+  const root = context.get('profileContext').dir
+  return ['package.json', 'cordis.yml', 'cordis.patch.yml', 'pnpm-workspace.yaml']
+    .map(name => [root + '/' + name, fs.readFileSync(root + '/' + name)])
+}
+
+async function reload(files) {
+  process.chdir(process.env.HOME)
+  const profile = context.get('profileContext')
+  fs.mkdirSync(profile.dir, { recursive: true, mode: 0o700 })
+  let changed = fs.existsSync(profile.home + '/cordis.patch.yml')
+  for (const [path, data] of files) {
+    if (!fs.existsSync(path)) fs.writeFileSync(path, data, { mode: 0o600, flag: 'wx' })
+    else if (!data.equals(fs.readFileSync(path))) changed = true
+  }
+  const loader = context.get('loader')
+  const hmr = context.get('hmr')
+  await hmr.runExclusive(async () => {
+    const credentials = context.get('credentials')
+    await credentials.enqueue(() => credentials.reconcileFromDisk())
+    if (changed) {
+      const result = await hmr.reconcileProfile()
+      if (result.restartReason !== undefined || result.pending.length) throw Error('cold start required')
+      await loader.await()
+    }
+    // Recreate the JSON storage consumers, including workspace membership,
+    // the session projection cache and the scheduler, from current records.
+    const entry = [...loader.entries()].find(e => e.id === 'include:storage-domain')
+    await entry.fiber.restart()
+    await loader.await()
+    if (!context.get('workspaceRegistry') || !context.get('sessionPersistence') ||
+        !context.get('deepseekAccount') || !context.get('connection')) throw Error('profile unavailable')
+  })
+}
+
+async function resume(server, host) {
   if (!activate || server.listening || server.address() !== null) process.exit(1)
   hook.deregister()
   delete globalThis[defer]
+  const files = defaults()
   const key = crypto.randomBytes(32)
   function prove(file) {
     fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
@@ -76,7 +115,13 @@ function resume(server, host) {
     if (++polls > 2000000) process.exit(1)
   }
   prove('after')
+  await reload(files)
+  let phase = 0
+  if (fs.existsSync(__dirname + '/profile-check.cjs')) {
+    phase = await require('./profile-check.cjs')(context, '/home/dsh/Documents')
+  }
   const address = activate()
+  fs.writeFileSync(route + 'profile', String(phase), { flag: 'wx' })
   if (!/^http:\/\/127\.0\.0\.1:8080\/\?token=[\w-]{43}$/.test(address)) process.exit(1)
   listen.call(server, 8080, host, () => {
     mark('listening')
@@ -103,7 +148,7 @@ net.Server.prototype.listen = function (...args) {
     if (!this.listening) process.exit(1)
     this.close(error => {
       if (error) process.exit(1)
-      setImmediate(() => setImmediate(() => resume(this, host)))
+      setImmediate(() => setImmediate(() => resume(this, host).catch(() => process.exit(1))))
     })
   }
   return listen.call(this, 0, '127.0.0.1', args[2])

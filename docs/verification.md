@@ -65,9 +65,15 @@ python3 tests/checkpoint/relink.py .work/cloud/50355797464/kernel/payload/sdk .w
 python3 scripts/build.py --runtime .work/linked-reuse/runtime.zip
 ```
 
-实验只允许空白主目录，禁止登录、发送消息或写入真实数据。
+模板必须从空白主目录创建。实验盘只能放合成数据，禁止登录真实账号、发送消息或写入个人文件。
 
-1. 在新实验盘首次启动后，读取终端的 `/run/checkpoint-status`，确认依次出现 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`location template-…`、`restore 0`、`proof 1`、`http 401`、`done`。确认对话页有输入控件。记录模板编号和「设置 → 启动耗时」中的分段时间。
+默认重链只接入持久目录，状态为 `location profile-0`。专门验证数据时，在上面的重链命令中增加 `--profile-check`，换用新的输出目录和隔离实验盘。此模式移除来宾默认路由，在 HTTP 交付前调用 DSH 的实际服务做以下断言，计时包含这些额外读写。
+
+- 首次 `profile-1` 检查初始环境为空，写入模拟账号授权、字号 17、工作区文件和一轮用户与助手对话。
+- 强停重开 `profile-2` 核对账号记录、配置、工作区成员关系、文件和双方消息，追加一条消息、修改文件与字号并删除模拟授权。
+- 再次重开 `profile-3` 及以后必须保持退出状态、字号 16、修改后的文件及三条消息。每次核对阶段递增，防止重建数据冒充恢复。实际账号在线可用性需另行验证。
+
+1. 在新实验盘首次启动后，读取终端的 `/run/checkpoint-status`，确认依次出现 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`location template-…`、`restore 0`、`location home`、`location memory`、`location profile-N`、`proof 1`、`http 401`、`done`。确认对话页有输入控件。记录模板编号和「设置 → 启动耗时」中的分段时间。
 2. 明确指定授权设备，强停应用，确认旧宿主消失，再打开并确认进程更换。每次核对同一模板编号以及完整的恢复、内存证明、HTTP 和页面结果。检查不再出现初始化、保存和备用进程报告。连续至少五次，无需等待后台准备。额外测试可在启动中强停，确认下一次仍恢复原模板。
 3. 记录来宾脚本、应用页面和自动化观察三种不同计时口径。保留实验盘，覆盖装回原日常版，核对首页和设备设置。
 
@@ -101,7 +107,7 @@ unshare -Urnmpf --mount-proc python3 -I -S /opt/checkpoint/roundtrip.py node
 
 ### Web 恢复与转交
 
-设置 `DSH_TEST_BIN` 后运行 `python3 -m unittest discover -s tests -p test_checkpoint.py`。本机回环端口 8080 需空闲。测试模拟引导和恢复事件，用真实 DSH 检查解除等待前后的摘要、未授权请求返回 401、验证完成前不转交地址、兑换后读取 HTML，转交通道关闭后子进程退出，以及独立实例间的令牌轮换、旧令牌及旧 Cookie 拒绝。此测试不运行 CRIU。
+设置 `DSH_TEST_BIN` 后运行 `python3 -m unittest discover -s tests -p test_checkpoint.py`。本机回环端口 8080 需空闲。测试模拟引导和恢复事件，用真实 DSH 检查解除等待前后的摘要、未授权请求返回 401、验证完成前不转交地址、兑换后读取 HTML，转交通道关闭后子进程退出，以及独立实例间的令牌轮换、旧令牌及旧 Cookie 拒绝。持久化用例在写入、修改及核对合成数据之间，移除测试模块，再启动普通恢复路径，比较文件内容并检查 HTTP 401。另用损坏的凭据文件验证不覆盖、不开放监听。这些本机测试不运行 CRIU。
 
 在真机上，内存证明通过后，HTTP 探测最多等待 90 秒，并在来宾脚本启动后的第 145 秒截止，给同步和转交留出时间。转交进程从自身启动起最多等 160 秒。DSH 开始监听后，首页路由可能还未注册，此时请求会得到 404。在同一截止时间内重试 404 和连接错误。只有 401 能通过，其他响应立即判失败。若到期仍未通过且期间出现过 404，超时记录前会标出 `http 404`。若出现 `failure HttpTimeout`，末尾数字是最后一次连接错误的 errno，0 表示没有可用的错误码。随后检查以下临时标记，它们仅用于诊断，不作为放行条件。
 
