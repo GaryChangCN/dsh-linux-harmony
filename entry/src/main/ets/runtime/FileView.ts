@@ -122,3 +122,13 @@ export function fileSize(bytes: number): string {
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KiB';
   return (bytes / 1048576).toFixed(1) + ' MiB';
 }
+
+// Never resolve paths on the phone. Leave spaces intact and refuse parent
+// traversal, just as the guest broker does when opening each component.
+export function directoryPath(input: string): string {
+  const path = input === '~' || input.startsWith('~/') ? HOME + input.slice(1) : input;
+  if (!path.startsWith('/') || /[\u0000\r\n]/.test(path)) return '';
+  const parts = path.split('/').filter((part: string) => !!part && part !== '.');
+  if (parts.includes('..')) return '';
+  return '/' + parts.join('/');
+}

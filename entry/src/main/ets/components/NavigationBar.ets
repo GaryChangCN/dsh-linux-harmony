@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
-import { AppPalette, makePalette } from '../theme/Appearance';
+import { AppPalette } from '../theme/Appearance';
 
 interface Destination {
   title: string;
@@ -50,7 +50,7 @@ export class NavigationBar implements AttributeModifier<TabsAttribute> {
 // capsule in place of the unavailable system floating tab bar.
 @Component
 export struct CompactNavigation {
-  @StorageLink('appPalette') p: AppPalette = makePalette('blue', true);
+  @Prop p: AppPalette;
   @Link tab: number;
 
   build() {
@@ -69,8 +69,10 @@ export struct CompactNavigation {
           .onClick(() => { this.tab = index; })
       }, (item: Destination) => item.title)
     }.width('91%').constraintSize({ maxWidth: 440 }).height(TAB_HEIGHT).padding(3)
-      .borderRadius(TAB_HEIGHT / 2).backgroundColor(this.p.dark ? '#88232326' : '#99FFFFFF')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .borderRadius(TAB_HEIGHT / 2).backgroundColor(this.p.dark ? '#88232324' : '#99FFFFFF')
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, {
+        colorMode: this.p.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT
+      })
       .border({ width: 0.5, color: this.p.dark ? '#36FFFFFF' : '#CCFFFFFF' })
       .shadow({ radius: 18, offsetY: 4, color: '#20000000' }).margin({ bottom: TAB_MARGIN })
   }

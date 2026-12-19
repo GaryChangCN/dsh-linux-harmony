@@ -2,7 +2,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { AppPalette, makePalette } from '../theme/Appearance';
 import { FilePreview, FileEntry, Folder, Place, WORKSPACE, HOME, PLACES, parentPath, childPath, pathBar, gridColumns,
-  fileSize, entryType, fileType, visibleFiles } from '../runtime/FileView';
+  directoryPath, fileSize, entryType, fileType, visibleFiles } from '../runtime/FileView';
 
 // Large guest directories should only instantiate rows inside the viewport.
 class FileRows implements IDataSource {
@@ -294,9 +294,13 @@ export struct WorkspacePane {
         if (!this.busy) {
           SymbolGlyph(this.query ? $r('sys.symbol.magnifyingglass') : $r('sys.symbol.folder'))
             .fontSize(44).fontColor([this.p.muted])
-          Text(this.query ? '没有匹配的项目' : (this.hint ? '无法读取目录' : '空文件夹'))
+          Text(this.hint && !this.folder.entries.length ? '无法读取目录' : (this.query ? '没有匹配的项目' : '空文件夹'))
             .fontSize(17).fontColor(this.p.foreground)
-          if (this.query) {
+          if (this.hint && !this.folder.entries.length) {
+            Text(this.hint).fontSize(14).fontColor(this.p.secondary).textAlign(TextAlign.Center).padding({ left: 18, right: 18 })
+            Button('重新读取').height(42).fontSize(15).fontColor(this.p.onAccent).backgroundColor(this.p.accent)
+              .onClick(() => this.go(this.folder.path))
+          } else if (this.query) {
             Button('清除搜索').fontSize(14).backgroundColor(this.p.surface).fontColor(this.p.accent)
               .onClick(() => { this.query = ''; })
           }
@@ -335,15 +339,18 @@ export struct WorkspacePane {
     Scroll() {
       Column({ space: 4 }) {
         Row({ space: 8 }) {
-          TextInput({ text: this.pathInput, placeholder: 'Linux 绝对路径' }).layoutWeight(1)
+          TextInput({ text: this.pathInput, placeholder: '输入 / 或 ~/ 开头的路径' }).layoutWeight(1)
             .fontColor(this.p.foreground).backgroundColor(this.p.dark ? this.p.raised : this.p.background)
             .caretColor(this.p.accent).enterKeyType(EnterKeyType.Go).selectAll(true)
             .cancelButton({ style: CancelButtonStyle.INPUT })
             .onChange((value: string) => { this.pathInput = value; })
             .onSubmit(() => this.jump())
           Button('前往').fontSize(15).fontColor(this.p.onAccent).backgroundColor(this.p.accent)
-            .enabled(this.pathInput.startsWith('/')).onClick(() => this.jump())
+            .enabled(!this.busy && !!directoryPath(this.pathInput)).onClick(() => this.jump())
         }.width('100%').margin({ bottom: 6 })
+        if (this.pathInput && !directoryPath(this.pathInput)) {
+          Text('请用 / 或 ~/ 开头，不支持 .. 跳转。').fontSize(13).fontColor(this.p.warning).width('100%')
+        }
         ForEach(PLACES, (item: Place) => { this.place(item) }, (item: Place) => item.path)
       }.width('100%').padding({ left: 14, right: 14, top: 16, bottom: 12 })
     }.width('100%').height('100%').align(Alignment.Top)
@@ -386,21 +393,26 @@ export struct WorkspacePane {
         Button('导出到手机', { type: ButtonType.Normal }).width('100%').height(46).borderRadius(12)
           .fontColor(this.p.onAccent).backgroundColor(this.p.accent).enabled(!this.busy)
           .onClick(() => { this.details = false; this.transfer(this.selected); })
+      } else {
+        Button('重试预览').width('100%').height(46).enabled(!this.busy)
+          .fontColor(this.p.onAccent).backgroundColor(this.p.accent)
+          .onClick(() => this.inspect(this.selected))
       }
     }.width('100%').height('100%').padding(18)
   }
 
   private jump(): void {
-    if (!this.pathInput.startsWith('/')) return;
+    const path = directoryPath(this.pathInput);
+    if (!path || this.busy) return;
     this.details = false;
-    this.go(this.pathInput.replace(/\/+/g, '/').replace(/\/$/, '') || '/');
+    this.go(path);
   }
 
   @Builder
   directory() {
     Column() {
       this.fileTools()
-      if (this.hint) {
+      if (this.hint && this.folder.entries.length) {
         Text(this.hint).width('100%').fontSize(13).fontColor(this.p.warning).margin({ bottom: 8 })
       }
       if (this.busy && this.progress >= 0) {
@@ -438,7 +450,7 @@ export struct WorkspacePane {
     }.width('100%').height('100%')
       .backgroundColor(this.p.background)
       .bindSheet($$this.details, this.sheet(), {
-        height: this.selected ? '88%' : 312, preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
+        height: this.selected ? '88%' : 332, preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
         width: this.wide ? 440 : '100%', backgroundColor: this.p.surface, showClose: false, dragBar: !this.wide
       })
   }
