@@ -69,29 +69,69 @@ function defaults() {
     .map(name => [root + '/' + name, fs.readFileSync(root + '/' + name)])
 }
 
+// The built-in theme exposes live settings. Apply a lone theme override
+// through the Loader without resolving every package again. For changes to
+// the bundle, global patches, plugin selection or other rows, use full HMR.
+async function applyTheme(profile) {
+  const { loadOptionalPatches } = require('node:module').createRequire(process.argv[1])('@deepseek-ai/dsh-app-boot')
+  const patches = loadOptionalPatches('dsh', profile.patchPath)
+  if (patches?.length !== 1) return false
+  const patch = patches[0]
+  if (patch.id !== 'ui-theme' || !patch.config || typeof patch.config !== 'object' || Array.isArray(patch.config) ||
+      Object.keys(patch).some(k => !['id', 'name', 'config'].includes(k))) return false
+  const entry = context.get('configEditor').entries().find(e => e.id === 'include:ui-theme')
+  if (entry?.fiber?.state !== 2 || entry.options.name !== patch.name ||
+      Object.keys(entry.options.config ?? {}).length) return false
+  entry.fiber.resolveConfig(patch.config)
+  await entry.update({ config: patch.config })
+  if (entry.fiber?.state !== 2) throw Error('theme unavailable')
+  mark('theme')
+  return true
+}
+
+function storageEntry(loader) {
+  return [...loader.entries()].find(e => e.id === 'include:storage-domain')
+}
+
+async function parkStorage() {
+  const loader = context.get('loader')
+  const entry = storageEntry(loader)
+  if (entry?.fiber?.state !== 2 || entry.options.disabled !== undefined) throw Error('unexpected storage state')
+  // Finish disposals and any deferred writes on the throwaway home. Do not
+  // let a blank-profile disposer flush over the mounted user's records.
+  await entry.update({ disabled: true })
+  await loader.await()
+  if (context.get('workspaceRegistry') || context.get('storageDomain') ||
+      !context.get('connection')) throw Error('storage still active')
+}
+
 async function reload(files) {
   process.chdir(process.env.HOME)
   const profile = context.get('profileContext')
   fs.mkdirSync(profile.dir, { recursive: true, mode: 0o700 })
   let changed = fs.existsSync(profile.home + '/cordis.patch.yml')
+  let patchChanged = false
   for (const [path, data] of files) {
     if (!fs.existsSync(path)) fs.writeFileSync(path, data, { mode: 0o600, flag: 'wx' })
-    else if (!data.equals(fs.readFileSync(path))) changed = true
+    else if (!data.equals(fs.readFileSync(path))) {
+      if (path === profile.patchPath) patchChanged = true
+      else changed = true
+    }
   }
   const loader = context.get('loader')
   const hmr = context.get('hmr')
   await hmr.runExclusive(async () => {
     const credentials = context.get('credentials')
     await credentials.enqueue(() => credentials.reconcileFromDisk())
-    if (changed) {
+    const recompose = changed || (patchChanged && !await applyTheme(profile))
+    if (recompose) {
       const result = await hmr.reconcileProfile()
       if (result.restartReason !== undefined || result.pending.length) throw Error('cold start required')
-      await loader.await()
     }
-    // Recreate the JSON storage consumers, including workspace membership,
-    // the session projection cache and the scheduler, from current records.
-    const entry = [...loader.entries()].find(e => e.id === 'include:storage-domain')
-    await entry.fiber.restart()
+    mark('configured')
+    // Full recomposition already applies the on-disk activation state.
+    // Never override an explicit disable.
+    if (!recompose) await storageEntry(loader).update({ disabled: undefined })
     await loader.await()
     if (!context.get('workspaceRegistry') || !context.get('sessionPersistence') ||
         !context.get('deepseekAccount') || !context.get('connection')) throw Error('profile unavailable')
@@ -103,6 +143,7 @@ async function resume(server, host) {
   hook.deregister()
   delete globalThis[defer]
   const files = defaults()
+  await parkStorage()
   const key = crypto.randomBytes(32)
   function prove(file) {
     fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
@@ -116,8 +157,10 @@ async function resume(server, host) {
   }
   prove('after')
   await reload(files)
+  mark('reloaded')
   let phase = 0
-  if (fs.existsSync(__dirname + '/profile-check.cjs')) {
+  if (fs.existsSync(__dirname + '/profile-check.cjs') &&
+      !fs.existsSync(process.env.DSH_HOME + '/.checkpoint-timing')) {
     phase = await require('./profile-check.cjs')(context, '/home/dsh/Documents')
   }
   const address = activate()

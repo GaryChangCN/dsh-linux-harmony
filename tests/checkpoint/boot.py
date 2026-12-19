@@ -63,7 +63,7 @@ def wait_for(path, proc=None, timeout=30):
         if proc and proc.poll() is not None:
             record('exit', proc.returncode)
             return False
-        time.sleep(.1)
+        time.sleep(.1 if proc else .025)
     record('timeout')
     return False
 
@@ -209,6 +209,13 @@ def restore(image, home):
         phase = src.read(10)
     if not re.fullmatch(rb'[0-9]{1,9}', phase):
         return False
+    # Report only intervals from fixed tmpfs markers, not paths or wall time.
+    start = (route / 'after').lstat().st_mtime_ns
+    for name in ('theme', 'configured', 'reloaded'):
+        if (route / name).is_dir():
+            delta = ((route / name).lstat().st_mtime_ns - start) // 1_000_000
+            if 0 <= delta <= 60_000:
+                record('location', f'{name}-{delta}')
     record('location', 'profile-' + phase.decode())
     record('proof', 1)
     return wait_for_web()

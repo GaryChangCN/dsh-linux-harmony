@@ -128,6 +128,26 @@ class Checkpoint(unittest.TestCase):
             mount.assert_called_with(['mount', '-o', 'bind', '/home/dsh', self.home], timeout=10)
         self.assertEqual(original, {f.name: f.read_bytes() for f in self.image.iterdir()})
 
+    def test_profile_timings_only_report_known_relative_markers(self):
+        route = self.boot.route
+        def restore(*args):
+            (route/'after').write_bytes(b'a'*64)
+            (route/'profile').write_text('0')
+            os.utime(route/'after', (100, 100))
+            for name, stamp in [('configured', 101), ('reloaded', 103), ('private', 101), ('theme', 99)]:
+                (route/name).mkdir()
+                os.utime(route/name, (stamp, stamp))
+            return True
+
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'invoke', side_effect=restore), \
+                patch.object(self.boot, 'wait_for_web', return_value=True):
+            self.assertTrue(self.boot.restore(self.image, self.home))
+        events = [row.partition(' ')[2] for row in self.boot.result.read_text().splitlines()]
+        self.assertEqual(events[3:], ['location configured-1000', 'location reloaded-3000',
+                                      'location profile-0', 'proof 1'])
+
     def test_failed_restore_leaves_image_and_gate_closed(self):
         with patch.object(Path, 'is_socket', return_value=True), \
                 patch.object(self.boot, 'invoke', return_value=False):
@@ -234,9 +254,12 @@ class WebRelay(unittest.TestCase):
         self.run_profile([1, 0, 2, 0, 3, 4])
 
     def test_invalid_credentials_block_handoff_without_rewriting(self):
-        self.run_profile([0], corrupt=True)
+        self.run_profile([0], blocked=('.credentials.yaml', b'records: ['))
 
-    def run_profile(self, stages, corrupt=False):
+    def test_explicitly_disabled_storage_stays_disabled(self):
+        self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
+
+    def run_profile(self, stages, blocked=None):
         fixture = Path(__file__).parent/'checkpoint'
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             root = Path(tmp)
@@ -249,11 +272,12 @@ class WebRelay(unittest.TestCase):
             documents = root/'persistent-documents'
             overlay = root/'workspace.yml'
             overlay.write_text('- id: workspace-controller\n  config:\n    documentsDirectory: ' + str(documents) + '\n')
-            if corrupt:
-                secret = profile/'.dsh/.credentials.yaml'
-                secret.parent.mkdir()
-                secret.write_bytes(b'records: [')
-                secret.chmod(0o600)
+            if blocked:
+                name, content = blocked
+                document = profile/'.dsh'/name
+                document.parent.mkdir()
+                document.write_bytes(content)
+                document.chmod(0o600)
             env = dict(PATH=os.environ['PATH'], HOME=str(home), DSH_HOME=str(home/'.dsh'),
                        NO_COLOR='1', DSH_TELEMETRY_DISABLED='1', NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
             command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--patch', str(overlay),
@@ -266,10 +290,18 @@ class WebRelay(unittest.TestCase):
 
             for n, stage in enumerate(stages):
                 check = root/'profile-check.cjs'
-                if stage:
+                timing = profile/'.dsh/.checkpoint-timing'
+                if stage or n == 3:
                     shutil.copyfile(fixture/check.name, check)
                 else:
                     check.unlink(missing_ok=True)
+                if n == 3:
+                    timing.touch()
+                elif timing.exists():
+                    timing.unlink()
+                if stage == 4:
+                    # A global overlay must force full recomposition.
+                    (profile/'.dsh/cordis.patch.yml').write_text('[]\n')
                 route.mkdir()
                 home.mkdir()
                 proc = sp.Popen(command, env=env, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -291,15 +323,17 @@ class WebRelay(unittest.TestCase):
                     if not stage:
                         before = records()
                     (root/'checkpoint-release').touch()
-                    if corrupt:
+                    if blocked:
                         self.assertNotEqual(proc.wait(timeout=15), 0)
                         self.assertTrue((route/'after').exists())
                         self.assertFalse((route/'profile').exists())
                         self.assertFalse((route/'listening').exists())
-                        self.assertEqual((home/'.dsh/.credentials.yaml').read_bytes(), b'records: [')
+                        self.assertTrue((home/'.dsh'/name).read_bytes() == content)
                         return
                     wait_for('profile')
                     self.assertEqual((route/'profile').read_text(), str(stage))
+                    self.assertTrue((route/'configured').is_dir() and (route/'reloaded').is_dir())
+                    self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4)
                     if not stage:
                         wait_for('connected')
                         client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
