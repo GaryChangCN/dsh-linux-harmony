@@ -144,14 +144,24 @@ def probe(timeout, address='10.0.2.15'):
 def wait_for_web():
     # A restored JS stack can prove its identity before libuv starts listening.
     # Leave time for sync and the broker's 160 s handoff deadline.
-    until = min(time.monotonic() + 90, started + 145)
+    # At this point even a full profile reload has finished. Beta has a
+    # cold fallback, so don't spend another 90 s on a dead listener.
+    until = min(time.monotonic() + (12 if beta else 90), started + 145)
     last_errno = 0
     pending_route = False
     while (remaining := until - time.monotonic()) > 0:
+        if beta and (route / 'listen-error').is_dir():
+            record('failure', 'Listen', 0)
+            return False
         try:
             status = probe(min(3, remaining))
             # DSH binds before registering the fallback for /. During this
             # interval even the correct Host can receive a temporary 404.
+            if status == 401 and beta and not (route / 'connected').is_dir():
+                # An HTTP listener alone cannot hand off the fresh login
+                # URL. Wait for the restored relay within the same budget.
+                time.sleep(.05)
+                continue
             if status != 404:
                 record('http', status)
                 return status == 401

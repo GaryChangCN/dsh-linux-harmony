@@ -242,7 +242,13 @@ async function resume(server, host) {
   fs.linkSync(route + 'profile.tmp', route + 'profile')
   fs.unlinkSync(route + 'profile.tmp')
   if (!/^http:\/\/127\.0\.0\.1:8080\/\?token=[\w-]{43}$/.test(address)) process.exit(1)
+  // Return to libuv after profile reconciliation. Start the listener in
+  // its own turn and distinguish bind errors from a missing callback.
+  await new Promise(resolve => setImmediate(resolve))
+  const failed = () => mark('listen-error')
+  server.prependOnceListener('error', failed)
   listen.call(server, 8080, host, () => {
+    server.removeListener('error', failed)
     mark('listening')
     const relay = net.createConnection(route + 'broker')
     relay.on('connect', () => {

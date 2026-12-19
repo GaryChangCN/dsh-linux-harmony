@@ -77,6 +77,35 @@ class Beta(unittest.TestCase):
             self.assertFalse(self.bridge.can_start_cold(records))
         self.assertFalse(self.bridge.verified(['web', 'restore 0', 'proof 1', 'http 401', 'cold', 'done']))
 
+    def test_listener_without_callback_or_relay_falls_back_within_budget(self):
+        (self.boot.route/'returned').mkdir()
+        for response in (ConnectionRefusedError(111, 'private'), 401):
+            with patch.object(self.boot, 'time') as clock, patch.object(self.boot, 'probe') as probe:
+                clock.monotonic.return_value = self.boot.started + 2
+                def advance(delay):
+                    clock.monotonic.return_value += delay
+                clock.sleep.side_effect = advance
+                probe.return_value = response
+                if isinstance(response, Exception):
+                    probe.side_effect = response
+                with patch.object(self.boot, 'run', self.boot.wait_for_web):
+                    self.boot.main()
+                self.assertLess(clock.monotonic.return_value - self.boot.started, 14.1)
+                self.assertTrue(self.bridge.can_start_cold(self.bridge.state()))
+                self.assertNotIn('http 401', self.bridge.state())
+
+    def test_bind_error_is_immediate_and_relay_can_finish_late(self):
+        failure = self.boot.route/'listen-error'
+        failure.mkdir()
+        with patch.object(self.boot, 'probe') as probe:
+            self.assertFalse(self.boot.wait_for_web())
+            probe.assert_not_called()
+        failure.rmdir()
+        with patch.object(self.boot, 'probe', return_value=401) as probe, \
+                patch.object(self.boot.time, 'sleep', lambda _: (self.boot.route/'connected').mkdir()):
+            self.assertTrue(self.boot.wait_for_web())
+            self.assertEqual(probe.call_count, 2)
+
     def test_cold_cli_only_forwards_verified_local_address(self):
         address = 'http://127.0.0.1:8080/?token=' + 'b'*43
         command = [sys.executable, '-c', "print('private'); print('dsh web: " + address +
