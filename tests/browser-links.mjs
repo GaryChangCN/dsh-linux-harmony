@@ -91,3 +91,94 @@ for (const dark of [true, false]) {
   assert.equal(frameDark(dark, true, 'light'), false)
   assert.equal(frameDark(dark, false, dark ? 'light' : 'dark'), dark)
 }
+
+// A cancelled or superseded Web popup cannot navigate or invalidate the new
+// attempt. The two lifecycle markers never contain the authorization URL.
+const signals = []
+const navigation = []
+const origin = {origin: WEB_ORIGIN, assign: url => navigation.push(url)}
+const browser = {open() {}, location: origin}
+browser.top = browser
+runInNewContext(LOGIN_POPUP, {
+  window: browser, location: origin, URL, console: {debug: message => signals.push(message)}
+})
+const first = browser.open('about:blank', '_blank')
+const second = browser.open('about:blank', '_blank')
+first.location.replace(login)
+first.close()
+second.location.replace(login)
+second.close()
+second.close()
+assert.deepEqual(navigation, [login])
+assert.deepEqual(signals, ['dsh:popup:begin', 'dsh:popup:begin', 'dsh:popup:close'])
+
+// Exercise the real ArkTS monitor with an in-memory NetworkKit stand-in.
+const { readFileSync } = await import('node:fs')
+const { stripTypeScriptTypes } = await import('node:module')
+const code = readFileSync(new URL('../entry/src/main/ets/runtime/NetworkMonitor.ets', import.meta.url), 'utf8')
+const watchers = [], queries = [], changes = []
+const connection = {
+  hasDefaultNet() { return new Promise((resolve, reject) => queries.push({resolve, reject})) },
+  createNetConnection() {
+    const watcher = {
+      register(done) { this.registered = done },
+      on(event, fn) { this[event] = fn },
+      unregister() { this.stopped = true }
+    }
+    watchers.push(watcher)
+    return watcher
+  }
+}
+let delayed
+const NetworkMonitor = runInNewContext(stripTypeScriptTypes(code
+  .replace("import { connection } from '@kit.NetworkKit';", '')
+  .replace('export class NetworkMonitor', 'class NetworkMonitor')) + '\nNetworkMonitor', {
+  connection,
+  setTimeout(fn) { delayed = fn; return 1 },
+  clearTimeout() { delayed = undefined }
+})
+const monitor = new NetworkMonitor(offline => changes.push(offline))
+const settle = () => new Promise(resolve => setImmediate(resolve))
+monitor.start()
+monitor.start()
+assert.equal(watchers.length, 1)
+watchers[0].registered()
+queries[1].resolve(false)
+await settle()
+queries[0].resolve(true)
+await settle()
+assert.deepEqual(changes, [true])
+watchers[0].netAvailable()
+queries[2].resolve(true)
+await settle()
+assert.deepEqual(changes, [true, false])
+watchers[0].netLost()
+assert.equal(typeof delayed, 'function')
+watchers[0].netAvailable()
+assert.equal(delayed, undefined)
+queries[3].resolve(true)
+await settle()
+watchers[0].netLost()
+delayed()
+queries[4].resolve(false)
+await settle()
+assert.equal(changes.at(-1), true)
+const manual = monitor.check()
+queries[5].resolve(true)
+assert.equal(await manual, true)
+watchers[0].netUnavailable()
+monitor.stop()
+queries[6].resolve(false)
+await settle()
+assert.equal(changes.at(-1), false)
+assert.equal(watchers[0].stopped, true)
+monitor.start()
+monitor.stop()
+watchers[1].registered()
+assert.equal(watchers[1].stopped, true)
+monitor.start()
+watchers[2].registered(new Error('registration denied'))
+queries[8].reject(new Error('unknown network status'))
+await settle()
+assert.equal(changes.at(-1), false)
+monitor.stop()

@@ -7,16 +7,25 @@ export const WEB_ORIGIN = 'http://127.0.0.1:8080';
 export const LOGIN_POPUP = `(() => {
   if (window !== window.top || location.origin !== 'http://127.0.0.1:8080') return;
   const open = window.open.bind(window);
+  let latest = 0;
   window.open = function(url, target, ...rest) {
     if (url !== 'about:blank' || target !== '_blank') return open(url, target, ...rest);
+    const id = ++latest;
+    console.debug('dsh:popup:begin');
     let closed = false;
     return {
       opener: null,
       get closed() { return closed; },
-      close() { closed = true; },
+      close() {
+        closed = true;
+        if (id === latest) {
+          latest++;
+          console.debug('dsh:popup:close');
+        }
+      },
       location: {
         replace(destination) {
-          if (closed) return;
+          if (closed || id !== latest) return;
           closed = true;
           const link = new URL(destination);
           if (link.origin === 'https://platform.deepseek.com' && link.pathname === '/dsh/authorize'

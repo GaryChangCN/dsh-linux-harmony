@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink, LoginHandoff } from '../runtime/BrowserLinks';
+import { NetworkMonitor } from '../runtime/NetworkMonitor';
 import { startupSteps, startupStep, recoveryAction } from '../runtime/Startup';
 import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
 import { systemDateTime } from '@kit.BasicServicesKit';
@@ -45,6 +46,16 @@ struct Index {
   @StorageLink('umlForeground') @Watch('foregroundChanged') foreground: boolean = true;
   @State @Watch('updateFrame') webMode: string = 'system';
   @State loginNotice: string = '';
+  @State offline: boolean = false;
+  @State offlineLogin: boolean = false;
+  @State offlineDismissed: boolean = false;
+  private network: NetworkMonitor = new NetworkMonitor((offline: boolean) => {
+    this.offline = offline;
+    if (!offline) {
+      this.offlineDismissed = false;
+      this.offlineLogin = false;
+    }
+  });
   private login: LoginHandoff = new LoginHandoff();
   private loginTimer: number = -1;
   @State phase: string = 'disk';
@@ -150,9 +161,11 @@ struct Index {
   aboutToAppear(): void {
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     this.boot();
+    if (this.foreground) this.network.start();
   }
 
   aboutToDisappear(): void {
+    this.network.stop();
     this.cancelSleep();
     this.clearLogin();
     AppStorage.setOrCreate<string>('chatFrameMode', 'system');
@@ -359,14 +372,26 @@ struct Index {
     this.loginTimer = -1;
     this.login.reset();
     this.loginNotice = '';
+    this.offlineLogin = false;
   }
 
   private foregroundChanged(): void {
-    if (this.foreground && this.loginNotice === 'browser') {
+    if (!this.foreground) {
+      this.network.stop();
+      return;
+    }
+    this.network.start();
+    if (this.loginNotice === 'browser') {
       // Returning from a browser is not proof that authorization succeeded.
       this.clearLogin();
       this.tab = 0;
     }
+  }
+
+  private async recheckNetwork(): Promise<void> {
+    const available = await this.network.check();
+    if (available === false) this.toast('请连接 WLAN 或移动网络后重试');
+    else if (available) this.toast('已检测到网络，请重试之前的操作');
   }
 
   private retryLogin(): void {
@@ -590,20 +615,31 @@ struct Index {
       .enabled(enabled).onClick(run)
   }
 
+  private connectionText(): string {
+    if (this.offline) return this.offlineLogin ? '请联网后重新登录' : '离线时可用文件和终端';
+    if (this.loginNotice === 'failed') return '无法打开浏览器，请检查默认浏览器设置。';
+    return '请在系统浏览器完成授权，再返回对话页。';
+  }
+
   @Builder
-  loginBar() {
+  connectionBar() {
     Row({ space: 6 }) {
-      Text(this.loginNotice === 'failed' ? '无法打开浏览器，请检查默认浏览器设置。' :
-        '请在系统浏览器完成授权，再返回对话页。')
+      Text(this.connectionText())
         .fontSize(14).fontColor(this.frame().foreground).layoutWeight(1)
-      if (this.loginNotice === 'failed') {
+      if (this.offline) {
+        Button('重新检测').fontSize(14).height(40).backgroundColor(this.frame().raised).fontColor(this.frame().accent)
+          .onClick(() => this.recheckNetwork())
+      } else if (this.loginNotice === 'failed') {
         Button('重试').fontSize(14).height(40).backgroundColor(this.frame().accent).fontColor(this.frame().onAccent)
           .onClick(() => this.retryLogin())
       }
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.frame().secondary])
       }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText('关闭登录提示').onClick(() => this.clearLogin())
+        .accessibilityText(this.offline ? '关闭网络提示' : '关闭登录提示').onClick(() => {
+          if (this.offline) this.offlineDismissed = true;
+          this.clearLogin();
+        })
     }.width('100%').padding({ left: 14, right: 4, top: 6, bottom: 6 }).backgroundColor(this.frame().surface)
   }
 
@@ -683,7 +719,19 @@ struct Index {
         .darkMode(this.p.dark ? WebDarkMode.On : WebDarkMode.Off).forceDarkAccess(false).multiWindowAccess(true)
         .javaScriptOnDocumentStart([{ script: LOGIN_POPUP + THEME_OBSERVER, scriptRules: [WEB_ORIGIN] }])
         .onConsole((event) => {
-          const mode = themeMessage(event.message.getMessage());
+          const message = event.message.getMessage();
+          if (message === 'dsh:popup:begin') {
+            this.clearLogin();
+            this.offlineDismissed = false;
+            this.offlineLogin = true;
+            this.network.check();
+            return true;
+          }
+          if (message === 'dsh:popup:close') {
+            if (this.loginNotice) this.clearLogin();
+            return true;
+          }
+          const mode = themeMessage(message);
           if (!mode) return false;
           this.webMode = mode;
           return true;
@@ -763,8 +811,9 @@ struct Index {
       TabContent() {
         Column() {
           Stack() { this.conversation() }.width('100%').layoutWeight(1)
-          if (this.loginNotice && this.launch && !this.webError && !this.lowSpace) {
-            this.loginBar()
+          if ((this.loginNotice || (this.offline && !this.offlineDismissed)) && this.launch &&
+            !this.loadingPage && !this.webError && !this.lowSpace) {
+            this.connectionBar()
           }
         }.width('100%').height('100%').padding({ bottom: this.bottomInset() })
           .backgroundColor(this.frame().background)
