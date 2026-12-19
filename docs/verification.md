@@ -102,6 +102,8 @@ unshare -Urnmpf --mount-proc python3 -I -S /opt/checkpoint/roundtrip.py node
 
 若未收到 HTTP 401，即使有内存证明或线程仍在运行，也不能记录成功的首屏耗时。下一轮使用含新脚本的独立镜像，保留已消费的实验盘。
 
+初始化后的实验实例通过 Chokidar 每秒轮询文件，避免 CRIU 无法解析来宾文件监听句柄而在 `fsnotify.c:284` 保存失败。本机真实 DSH 测试还会检查两个实例在保存前均未调用 `fs.watch`。日常版仍使用默认监听方式。
+
 ### 复现早期监听前检查点的 HTTP 启动时序
 
 在同一实验内核上分别构建 `4e2a54a` 和 `4a7dc45` 的独立镜像。先确认每次保存均有 `dump 0`、`saved`、`done`，确认旧宿主消失后再打开。第一版遇到 404 会立即终止探测，第二版在原截止时间内重试。路由注册与请求存在竞争，首个响应也可能直接是 401。两种情况都必须满足相同的最终验证条件。运行 `test_route_registration_can_follow_listen` 和 `test_missing_route_expires_without_handoff` 可覆盖短暂 404、意外 200 和持续 404。

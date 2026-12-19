@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Only the disposable Web fixture loads this module. No user profile or clients.
+// CRIU cannot resolve the overlay inode handles of inotify watches on UML.
+// Keep Chokidar's change detection without persisting those handles.
+process.env.CHOKIDAR_USEPOLLING = 'true'
+process.env.CHOKIDAR_INTERVAL = '1000'
 const net = require('node:net')
 const fs = require('node:fs')
 const crypto = require('node:crypto')

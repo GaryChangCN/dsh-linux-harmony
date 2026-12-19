@@ -213,9 +213,19 @@ class WebRelay(unittest.TestCase):
         route.mkdir()
         for name in ('barrier.cjs', 'bridge.py'):
             (root/name).write_text((fixture/name).read_text().replace('/run/', tmp + '/'))
+        # Detect native watches even if a dependency catches a watch error.
+        (root/'trace.cjs').write_text("""
+const fs = require('node:fs')
+const watch = fs.watch
+fs.watch = function (...args) {
+  fs.writeFileSync('native-watch', '')
+  return Reflect.apply(watch, this, args)
+}
+require('node:module').syncBuiltinESMExports()
+""")
         status = root/'checkpoint-status'
         env = dict(PATH=os.environ['PATH'], NO_COLOR='1',
-                   NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
+                   NODE_OPTIONS=f'--require={root}/trace.cjs --require={root}/barrier.cjs')
         command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--no-open', '--host',
                    '127.0.0.1', '--port', '8080', '--public-url', 'http://127.0.0.1:8080',
                    '--trusted-host', '127.0.0.1:8080']
@@ -283,6 +293,7 @@ class WebRelay(unittest.TestCase):
         child = start_web(root)
         wait_for(route/'broker', child)
         wait_for(root/'before', child)
+        self.assertFalse((root/'native-watch').exists())
         self.assertFalse((root/'after').exists())
         # Initialization has completed, but neither a client nor the broker
         # should be able to reach this instance before the restore gate.
@@ -299,6 +310,7 @@ class WebRelay(unittest.TestCase):
         (root/'checkpoint-release').unlink()
         standby = start_web(other)
         wait_for(other/'before', standby)
+        self.assertFalse((other/'native-watch').exists())
         self.assertIsNone(standby.poll())
         self.assertFalse((other/'after').exists())
         self.assertNotEqual((root/'before').read_bytes(), (other/'before').read_bytes())
