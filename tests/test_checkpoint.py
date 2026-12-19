@@ -61,7 +61,7 @@ class Checkpoint(unittest.TestCase):
     def test_delayed_http_still_requires_401(self):
         for status in (401, 200):
             with self.subTest(status=status), patch.object(self.boot, 'time') as clock, \
-                    patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                    patch.object(http.client, 'HTTPConnection') as connect:
                 clock.monotonic.side_effect = (self.boot.started + i / 10 for i in range(120))
                 client = connect.return_value
                 client.request.side_effect = [ConnectionRefusedError()] * 110 + [None]
@@ -73,7 +73,7 @@ class Checkpoint(unittest.TestCase):
     def test_route_registration_can_follow_listen(self):
         for final in (401, 200):
             with self.subTest(final=final), patch.object(self.boot, 'time') as clock, \
-                    patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                    patch.object(http.client, 'HTTPConnection') as connect:
                 clock.monotonic.return_value = self.boot.started + 1
                 client = connect.return_value
                 client.getresponse.side_effect = [Mock(status=code) for code in (404, final)]
@@ -83,7 +83,7 @@ class Checkpoint(unittest.TestCase):
 
     def test_missing_route_expires_without_handoff(self):
         with patch.object(self.boot, 'time') as clock, \
-                patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                patch.object(http.client, 'HTTPConnection') as connect:
             clock.monotonic.side_effect = (self.boot.started + t for t in (0, 1, 90, 90, 90))
             connect.return_value.getresponse.return_value.status = 404
             self.assertFalse(self.boot.wait_for_web())
@@ -94,7 +94,7 @@ class Checkpoint(unittest.TestCase):
         (self.boot.route/'returned').mkdir(parents=True)
         (self.boot.route/'private').mkdir()
         with patch.object(self.boot, 'time') as clock, \
-                patch.object(self.boot.http.client, 'HTTPConnection') as connect:
+                patch.object(http.client, 'HTTPConnection') as connect:
             clock.monotonic.return_value = self.boot.started + 144
             def advance(_):
                 clock.monotonic.return_value = self.boot.started + 145
@@ -161,6 +161,15 @@ class Checkpoint(unittest.TestCase):
             self.assertFalse(self.boot.restore(self.image, self.home))
             tool.assert_not_called()
         self.assertTrue(self.saved.exists())
+
+    def test_broker_timeout_after_restore_does_not_mount_or_release(self):
+        with patch.object(self.boot, 'invoke', return_value=True) as tool, \
+                patch.object(self.boot.sp, 'run') as mount, patch.object(self.boot.time, 'sleep'):
+            self.assertFalse(self.boot.restore(self.image, self.home))
+            tool.assert_called_once()
+            mount.assert_not_called()
+            self.assertFalse(self.boot.gate.exists())
+            self.assertTrue(self.saved.exists())
 
     def test_invalid_template_fails_closed(self):
         with patch.object(self.boot, 'invoke') as tool:
@@ -256,6 +265,9 @@ class WebRelay(unittest.TestCase):
     def test_invalid_credentials_block_handoff_without_rewriting(self):
         self.run_profile([0], blocked=('.credentials.yaml', b'records: ['))
 
+    def test_malformed_schedule_cannot_be_replaced_by_an_empty_scheduler(self):
+        self.run_profile([0], blocked=('storages/schedule.json', b'{"unit":'))
+
     def test_explicitly_disabled_storage_stays_disabled(self):
         self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
 
@@ -275,7 +287,7 @@ class WebRelay(unittest.TestCase):
             if blocked:
                 name, content = blocked
                 document = profile/'.dsh'/name
-                document.parent.mkdir()
+                document.parent.mkdir(parents=True)
                 document.write_bytes(content)
                 document.chmod(0o600)
             env = dict(PATH=os.environ['PATH'], HOME=str(home), DSH_HOME=str(home/'.dsh'),
@@ -299,6 +311,26 @@ class WebRelay(unittest.TestCase):
                     timing.touch()
                 elif timing.exists():
                     timing.unlink()
+                if stage == 3:
+                    schedule = profile/'.dsh/storages/schedule.json'
+                    self.assertFalse(schedule.exists())
+                    record = dict(id='offline', kind='at', title='Example', prompt='Example',
+                                  scheduledAt='2099-01-01T00:00:00.000Z')
+                    task = dict(record=record, status='paused')
+                    saved = json.dumps(dict(unit=dict(name='schedule', version=2),
+                                            tables=dict(tasks=dict(offline=task)))).encode()
+                    schedule.write_bytes(saved)
+                if stage in (3, 4):
+                    # Inspect the live domain after either a selective or a full reload.
+                    with check.open('a') as js:
+                        js.write('''
+const verify = module.exports
+module.exports = async (ctx, docs) => {
+  const tasks = ctx.get('storageDomain').get('schedule').table('tasks')
+  assert.equal(tasks.get('offline').status, 'paused')
+  return verify(ctx, docs)
+}
+''')
                 if stage == 4:
                     # A global overlay must force full recomposition.
                     (profile/'.dsh/cordis.patch.yml').write_text('[]\n')
@@ -349,6 +381,8 @@ class WebRelay(unittest.TestCase):
                     proc.wait()
                 (root/'checkpoint-release').unlink()
                 home.rename(profile)
+                if stage in (3, 4):
+                    self.assertTrue(schedule.read_bytes() == saved)
                 route.rename(root/f'old-{n}')
 
     def test_real_web_waits_for_verification(self):
@@ -543,7 +577,7 @@ class GuestCheckpointReport(unittest.TestCase):
             image.write_bytes(b'fixture')
             image.chmod(0o444)
             checked = []
-            def run(runner, library, disk, sample, timings, checkpoint):
+            def run(runner, library, disk, sample, timings, checkpoint, **kwargs):
                 self.assertTrue(checkpoint)
                 self.assertFalse(disk.samefile(image))
                 self.assertEqual(disk.read_bytes(), b'fixture')
@@ -557,12 +591,29 @@ class GuestCheckpointReport(unittest.TestCase):
             self.assertFalse(checked[0].exists())
             self.assertEqual(image.read_bytes(), b'fixture')
 
+    def test_profile_checks_surround_five_regular_reopens(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root/'alpine.erofs'
+            image.write_bytes(b'fixture')
+            phases = []
+            def run(runner, library, disk, sample, timings, checkpoint, phase, next_phase):
+                self.assertTrue(checkpoint)
+                phases.append((phase, next_phase))
+                timings[sample] = {'status': {'location template-0123456789abcdef': 5}}
+                return sample
+            args = ['smoke', 'runner', 'library', str(image), str(root/'report'), '--checkpoint-profile']
+            with patch.object(self.smoke.sys, 'argv', args), patch.object(self.smoke, 'boot', run):
+                self.smoke.main()
+            expected = [1, 2, 3, 0, 0, 0, 0, 0, 4]
+            self.assertEqual(phases, list(zip(expected, expected[1:] + [None])))
+
     def check_rejected_sequence(self, rotate):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             image = root/'alpine.erofs'
             image.write_bytes(b'fixture')
-            def run(runner, library, disk, sample, timings, checkpoint):
+            def run(runner, library, disk, sample, timings, checkpoint, **kwargs):
                 marker = 'a' if sample == 'prepare' or not rotate else 'b'
                 timings[sample] = {'status': {'location template-' + marker * 16: 5}}
                 return sample if rotate else 'duplicate'
@@ -593,6 +644,10 @@ class GuestCheckpointReport(unittest.TestCase):
                     b'7 location memory\n7 location profile-0\n7 proof 1\n8 http 401\r\n9 done\n')
         self.assertEqual(smoke.checkpoint_events(saved + restored, True)['saved'], 4)
         self.assertEqual(smoke.checkpoint_events(b'private\n' + restored, False)['done'], 9)
+        final = restored.replace(b'profile-0', b'profile-4')
+        self.assertEqual(smoke.checkpoint_events(final, False, 4)['done'], 9)
+        with self.assertRaises(RuntimeError):
+            smoke.checkpoint_events(restored, False, 4)
         for invalid in (restored.replace(b'401', b'404'), restored.replace(b'proof 1', b'proof 0'),
                         restored.replace(b'profile-0', b'profile-1'), restored.replace(b'location home', b''),
                         restored.replace(b'location memory', b''), restored.replace(b'8 http', b'5 http'),

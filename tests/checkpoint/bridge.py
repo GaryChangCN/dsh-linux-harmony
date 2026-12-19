@@ -2,18 +2,21 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Unprivileged one-use relay for the experimental Web fixture."""
 import os
-from pathlib import Path
 import re
 import socket
 import sys
 import time
 
-status = Path('/run/checkpoint-status')
-endpoint = Path('/run/checkpoint-web/broker')
+status = '/run/checkpoint-status'
+endpoint = '/run/checkpoint-web/broker'
 
 
 def state():
-    return [line.partition(' ')[2] for line in status.read_text().splitlines()] if status.exists() else []
+    try:
+        with open(status) as stream:
+            return [line.partition(' ')[2] for line in stream.read().splitlines()]
+    except FileNotFoundError:
+        return []
 
 
 def verified(records):
@@ -34,12 +37,12 @@ def wait_verified(until):
 
 def main():
     until = time.monotonic() + 160
-    while not endpoint.parent.exists():
+    while not os.path.isdir(os.path.dirname(endpoint)):
         if time.monotonic() >= until:
             return 1
         time.sleep(.1)
     with socket.socket(socket.AF_UNIX) as server:
-        server.bind(str(endpoint))
+        server.bind(endpoint)
         server.listen(1)
         server.settimeout(.25)
         while time.monotonic() < until:

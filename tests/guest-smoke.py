@@ -24,7 +24,7 @@ def checkpoint_diagnostics(data):
     return [match[0].decode() for line in data.splitlines() if (match := re.fullmatch(pattern, line))]
 
 
-def checkpoint_events(data, saving):
+def checkpoint_events(data, saving, phase=0):
     # Never accept a new preparation on a supposed warm start.
     events = {}
     for line in data.splitlines():
@@ -44,14 +44,18 @@ def checkpoint_events(data, saving):
             raise RuntimeError('Incomplete checkpoint save')
         tags = tags[5:]
     if (len(tags) != 8 or not tags[0].startswith('location template-')
-            or tags[1:] != ['restore 0', 'location home', 'location memory', 'location profile-0',
+            or tags[1:] != ['restore 0', 'location home', 'location memory', f'location profile-{phase}',
                            'proof 1', 'http 401', 'done']
             or list(events.values()) != sorted(events.values())):
         raise RuntimeError('Incomplete checkpoint restore')
     return events
 
 
-def boot(runner, library, disk, sample, timings, checkpoint=False):
+# The five timed reopens must preserve the edits made during phases 1–3.
+PROFILE_PHASES = (1, 2, 3, 0, 0, 0, 0, 0, 4)
+
+
+def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next_phase=None):
     env = dict(os.environ, HARMOSAIL_DATA_DIR=str(disk.parent), HARMOSAIL_TEST_STARTER=disk.name,
                HARMOSAIL_TEST_MAX_RAM='1', LD_LIBRARY_PATH=str(library.parent)+':'+str(runner.parent))
     record = timings[sample] = {}
@@ -122,7 +126,7 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
                            "until grep -Eq ' (done|failure .*|unsupported layout)$' \"$f\" 2>/dev/null; "
                            'do sleep 1; done; cat "$f"', 360)
             record[name + '_events'] = checkpoint_diagnostics(data)
-            return checkpoint_events(data, saving)
+            return checkpoint_events(data, saving, phase)
 
         def web(restart=False):
             prefix = 'restart_' if restart else ''
@@ -162,6 +166,11 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
                 wait('opened', 30)
                 record['status'] = checkpoint_status('status', sample == 'prepare')
                 command('test ! -e /run/checkpoint-next')
+                marker = '/home/dsh/.dsh/.checkpoint-timing'
+                if phase == 3 and next_phase == 0:
+                    command(f'test ! -e {marker} && touch {marker} && sync')
+                if phase == 0 and next_phase == 4:
+                    command(f'mv {marker} {marker}.finished && sync')
                 return token
             token = web()
             send('system_info')
@@ -196,7 +205,8 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
 def main():
     runner, library, image, report = (Path(x).resolve() for x in sys.argv[1:5])
     timings = {}
-    if sys.argv[5:] == ['--checkpoint']:
+    if sys.argv[5:] in (['--checkpoint'], ['--checkpoint-profile']):
+        phases = PROFILE_PHASES if sys.argv[5] == '--checkpoint-profile' else (0,) * 6
         with tempfile.TemporaryDirectory(dir=image.parent) as tmp:
             disk = Path(tmp)/'harmosail-vm-dsh-checkpoint.erofs'
             # mkfs.erofs runs as root for the checkpoint image. Do not rely
@@ -204,9 +214,12 @@ def main():
             shutil.copyfile(image, disk)
             tokens = set()
             template = None
-            for sample in ['prepare'] + [f'resume{i}' for i in range(1, 6)]:
+            for i, phase in enumerate(phases):
+                sample = f'resume{i}' if i else 'prepare'
+                next_phase = phases[i + 1] if i + 1 < len(phases) else None
                 try:
-                    current = boot(runner, library, disk, sample, timings, checkpoint=True)
+                    current = boot(runner, library, disk, sample, timings, checkpoint=True,
+                                   phase=phase, next_phase=next_phase)
                     if not current or current in tokens:
                         raise RuntimeError('Expected a new DSH launch token')
                     tokens.add(current)

@@ -89,23 +89,36 @@ async function applyTheme(profile) {
   return true
 }
 
-function storageEntry(loader) {
-  return [...loader.entries()].find(e => e.id === 'include:storage-domain')
+// Only park the consumers of mutable workspace and projection data.
+// Keep the scheduler graph only for a proven empty, unchanged schedule.
+function consumers(loader) {
+  const entries = [...loader.entries()]
+  return ['include:workspace', 'include:session-projection-cache'].map(id => {
+    const entry = entries.find(e => e.id === id)
+    if (!entry) throw Error('missing storage consumer')
+    return entry
+  })
 }
 
 async function parkStorage() {
   const loader = context.get('loader')
-  const entry = storageEntry(loader)
-  if (entry?.fiber?.state !== 2 || entry.options.disabled !== undefined) throw Error('unexpected storage state')
-  // Finish disposals and any deferred writes on the throwaway home. Do not
-  // let a blank-profile disposer flush over the mounted user's records.
-  await entry.update({ disabled: true })
+  const entries = consumers(loader)
+  if (entries.some(e => e.fiber?.state !== 2 || e.options.disabled !== undefined)) {
+    throw Error('unexpected storage state')
+  }
+  await Promise.all(entries.map(e => e.update({ disabled: true })))
   await loader.await()
-  if (context.get('workspaceRegistry') || context.get('storageDomain') ||
-      !context.get('connection')) throw Error('storage still active')
+  const domains = context.get('storageDomain')
+  const schedule = domains.get('schedule')
+  if (domains.domains.size !== 1 || !schedule || schedule.table('tasks').size !== 0 ||
+      schedule.unit.path !== process.env.DSH_HOME + '/storages/schedule.json' ||
+      schedule.unit.inFlight.size !== 0 ||
+      context.get('workspaceRegistry') || context.get('sessionProjectionCache') ||
+      !context.get('connection')) throw Error('unexpected template data')
+  return schedule.unit.path
 }
 
-async function reload(files) {
+async function reload(files, schedulePath) {
   process.chdir(process.env.HOME)
   const profile = context.get('profileContext')
   fs.mkdirSync(profile.dir, { recursive: true, mode: 0o700 })
@@ -124,6 +137,17 @@ async function reload(files) {
     const credentials = context.get('credentials')
     await credentials.enqueue(() => credentials.reconcileFromDisk())
     const recompose = changed || (patchChanged && !await applyTheme(profile))
+    // Only ENOENT permits reuse. Permission and format errors must never
+    // masquerade as an empty task list and later overwrite the user's file.
+    const scheduleFile = fs.lstatSync(schedulePath, { throwIfNoEntry: false })
+    if (scheduleFile && !scheduleFile.isFile()) throw Error('unexpected schedule file')
+    const reloadSchedule = recompose || scheduleFile !== undefined
+    const scheduler = [...loader.entries()].find(e => e.id === 'include:schedule')
+    if (reloadSchedule) {
+      await scheduler.update({ disabled: true })
+      await loader.await()
+      if (context.get('storageDomain').get('schedule')) throw Error('schedule still active')
+    }
     if (recompose) {
       const result = await hmr.reconcileProfile()
       if (result.restartReason !== undefined || result.pending.length) throw Error('cold start required')
@@ -131,8 +155,14 @@ async function reload(files) {
     mark('configured')
     // Full recomposition already applies the on-disk activation state.
     // Never override an explicit disable.
-    if (!recompose) await storageEntry(loader).update({ disabled: undefined })
+    if (!recompose) {
+      const entries = consumers(loader)
+      if (reloadSchedule) entries.push(scheduler)
+      await Promise.all(entries.map(e => e.update({ disabled: undefined })))
+    }
     await loader.await()
+    if (!recompose && (!context.get('schedule') || !context.get('sessionProjectionCache') ||
+        !context.get('storageDomain').get('schedule'))) throw Error('storage unavailable')
     if (!context.get('workspaceRegistry') || !context.get('sessionPersistence') ||
         !context.get('deepseekAccount') || !context.get('connection')) throw Error('profile unavailable')
   })
@@ -143,7 +173,7 @@ async function resume(server, host) {
   hook.deregister()
   delete globalThis[defer]
   const files = defaults()
-  await parkStorage()
+  const schedulePath = await parkStorage()
   const key = crypto.randomBytes(32)
   function prove(file) {
     fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
@@ -156,7 +186,7 @@ async function resume(server, host) {
     if (++polls > 2000000) process.exit(1)
   }
   prove('after')
-  await reload(files)
+  await reload(files, schedulePath)
   mark('reloaded')
   let phase = 0
   if (fs.existsSync(__dirname + '/profile-check.cjs') &&
