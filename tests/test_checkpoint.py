@@ -407,6 +407,14 @@ class GuestCheckpointReport(unittest.TestCase):
             self.assertFalse(checked[0].exists())
             self.assertEqual(image.read_bytes(), b'fixture')
 
+    def test_diagnostics_report_failure_without_raw_pty_data(self):
+        data = (b'private prompt\r\n2 location initialized\r\n3 threads 11\n4 dump 1\n'
+                b'5 location criu/mem.c:88\n6 failure OSError 1\n7 exit -1\n'
+                b'8 unrelated input\n9 location secret\n10 done\n')
+        self.assertEqual(self.smoke.checkpoint_diagnostics(data),
+                         ['2 location initialized', '3 threads 11', '4 dump 1',
+                          '5 location criu/mem.c:88', '6 failure OSError 1', '7 exit -1', '10 done'])
+
     def test_only_complete_sanitized_sequences(self):
         smoke = self.smoke
         saved = b'1 location initialized\r\n2 threads 11\r\n2 prepared\n3 dump 0\n4 saved\n5 done\n'

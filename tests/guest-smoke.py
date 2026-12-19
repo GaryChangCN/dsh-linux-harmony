@@ -15,6 +15,15 @@ import time
 import urllib.request
 
 
+def checkpoint_diagnostics(data):
+    # Only fixed status labels, numeric results and CRIU source locations.
+    pattern = (rb'(\d+) (begin|loader (?:ok|failed)|unsupported layout|web|timeout|done|'
+               rb'no image|stale proof|same boot|prepared|saved|(?:threads|signal|dump|restore|'
+               rb'proof|http|exit|pid allocation) -?\d+|failure [A-Za-z]+ \d+|'
+               rb'location (?:initialized|returned|listening|connected|[a-zA-Z0-9_./-]+\.c:\d+))')
+    return [match[0].decode() for line in data.splitlines() if (match := re.fullmatch(pattern, line))]
+
+
 def checkpoint_events(data, saving):
     # PTY echo, prompts and unrelated serial output never enter the report.
     events = {}
@@ -106,6 +115,7 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
             data = command(f'f=/run/checkpoint-{name}; '
                            "until grep -Eq ' (done|failure .*|unsupported layout)$' \"$f\" 2>/dev/null; "
                            'do sleep 1; done; cat "$f"', 360)
+            record[name + '_events'] = checkpoint_diagnostics(data)
             return checkpoint_events(data, saving)
 
         def web(restart=False):
@@ -134,7 +144,14 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
             wait('ready', 120)
             mark('linux_ms', start)
             if checkpoint:
-                token = None if sample == 'prepare' else web()
+                try:
+                    token = None if sample == 'prepare' else web()
+                except (RuntimeError, TimeoutError):
+                    send('open')
+                    wait('opened', 30)
+                    data = command('cat /run/checkpoint-status')
+                    record['status_events'] = checkpoint_diagnostics(data)
+                    raise
                 send('open')
                 wait('opened', 30)
                 record['status'] = checkpoint_status('status', sample == 'prepare')
