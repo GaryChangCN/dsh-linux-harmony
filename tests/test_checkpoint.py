@@ -6,6 +6,7 @@ import importlib.util
 import os
 from pathlib import Path
 from contextlib import nullcontext
+import runpy
 import select
 import socket
 import shutil
@@ -61,31 +62,28 @@ class Checkpoint(unittest.TestCase):
     def test_delayed_http_still_requires_401(self):
         for status in (401, 200):
             with self.subTest(status=status), patch.object(self.boot, 'time') as clock, \
-                    patch.object(http.client, 'HTTPConnection') as connect:
+                    patch.object(self.boot, 'probe') as probe:
                 clock.monotonic.side_effect = (self.boot.started + i / 10 for i in range(120))
-                client = connect.return_value
-                client.request.side_effect = [ConnectionRefusedError()] * 110 + [None]
-                client.getresponse.return_value.status = status
+                probe.side_effect = [ConnectionRefusedError()] * 110 + [status]
                 self.assertEqual(self.boot.wait_for_web(), status == 401)
-                self.assertEqual(client.close.call_count, 111)
+                self.assertEqual(probe.call_count, 111)
                 self.assertIn(f'http {status}', self.boot.result.read_text())
 
     def test_route_registration_can_follow_listen(self):
         for final in (401, 200):
             with self.subTest(final=final), patch.object(self.boot, 'time') as clock, \
-                    patch.object(http.client, 'HTTPConnection') as connect:
+                    patch.object(self.boot, 'probe') as probe:
                 clock.monotonic.return_value = self.boot.started + 1
-                client = connect.return_value
-                client.getresponse.side_effect = [Mock(status=code) for code in (404, final)]
+                probe.side_effect = [404, final]
                 self.assertEqual(self.boot.wait_for_web(), final == 401)
-                self.assertEqual(client.close.call_count, 2)
+                self.assertEqual(probe.call_count, 2)
                 self.assertTrue(self.boot.result.read_text().endswith(f'http {final}\n'))
 
     def test_missing_route_expires_without_handoff(self):
         with patch.object(self.boot, 'time') as clock, \
-                patch.object(http.client, 'HTTPConnection') as connect:
+                patch.object(self.boot, 'probe') as probe:
             clock.monotonic.side_effect = (self.boot.started + t for t in (0, 1, 90, 90, 90))
-            connect.return_value.getresponse.return_value.status = 404
+            probe.return_value = 404
             self.assertFalse(self.boot.wait_for_web())
             self.assertIn('http 404', self.boot.result.read_text())
             self.assertNotIn('http 401', self.boot.result.read_text())
@@ -94,14 +92,14 @@ class Checkpoint(unittest.TestCase):
         (self.boot.route/'returned').mkdir(parents=True)
         (self.boot.route/'private').mkdir()
         with patch.object(self.boot, 'time') as clock, \
-                patch.object(http.client, 'HTTPConnection') as connect:
+                patch.object(self.boot, 'probe') as probe:
             clock.monotonic.return_value = self.boot.started + 144
             def advance(_):
                 clock.monotonic.return_value = self.boot.started + 145
             clock.sleep.side_effect = advance
-            connect.return_value.request.side_effect = ConnectionRefusedError(111, 'private')
+            probe.side_effect = ConnectionRefusedError(111, 'private')
             self.assertFalse(self.boot.wait_for_web())
-            self.assertEqual(connect.call_args.kwargs['timeout'], 1)
+            probe.assert_called_once_with(1)
             self.assertEqual(self.boot.result.read_text(),
                              '145000 failure HttpTimeout 111\n145000 location returned\n')
 
@@ -115,7 +113,7 @@ class Checkpoint(unittest.TestCase):
             return True
 
         with patch.object(Path, 'is_socket', return_value=True), \
-                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)) as mount, \
+                patch.object(self.boot, 'run_tool', return_value=(13, 0)) as mount, \
                 patch.object(self.boot, 'invoke', side_effect=restore) as tool, \
                 patch.object(self.boot, 'wait_for_web', return_value=True):
             for _ in range(12):
@@ -125,7 +123,7 @@ class Checkpoint(unittest.TestCase):
                 (self.boot.route/'after').unlink()  # fresh tmpfs
             self.assertEqual(tool.call_count, 12)
             self.assertEqual(mount.call_count, 12)
-            mount.assert_called_with(['mount', '-o', 'bind', '/home/dsh', self.home], timeout=10)
+            mount.assert_called_with(['/bin/busybox', 'mount', '-o', 'bind', '/home/dsh', self.home], 10)
         self.assertEqual(original, {f.name: f.read_bytes() for f in self.image.iterdir()})
 
     def test_profile_timings_only_report_known_relative_markers(self):
@@ -140,7 +138,7 @@ class Checkpoint(unittest.TestCase):
             return True
 
         with patch.object(Path, 'is_socket', return_value=True), \
-                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'run_tool', return_value=(13, 0)), \
                 patch.object(self.boot, 'invoke', side_effect=restore), \
                 patch.object(self.boot, 'wait_for_web', return_value=True):
             self.assertTrue(self.boot.restore(self.image, self.home))
@@ -169,7 +167,7 @@ class Checkpoint(unittest.TestCase):
             return True
 
         with patch.object(Path, 'is_socket', return_value=True), \
-                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'run_tool', return_value=(13, 0)), \
                 patch.object(self.boot, 'invoke', side_effect=restore), \
                 patch.object(self.boot, 'wait_for_web') as probe:
             self.assertFalse(self.boot.restore(self.image, self.home))
@@ -178,7 +176,7 @@ class Checkpoint(unittest.TestCase):
 
     def test_broker_timeout_after_restore_does_not_mount_or_release(self):
         with patch.object(self.boot, 'invoke', return_value=True) as tool, \
-                patch.object(self.boot.sp, 'run') as mount, patch.object(self.boot.time, 'sleep'):
+                patch.object(self.boot, 'run_tool') as mount, patch.object(self.boot.time, 'sleep'):
             self.assertFalse(self.boot.restore(self.image, self.home))
             tool.assert_called_once()
             mount.assert_not_called()
@@ -198,7 +196,7 @@ class Checkpoint(unittest.TestCase):
     def test_mount_failure_never_releases_server(self):
         with patch.object(Path, 'is_socket', return_value=True), \
                 patch.object(self.boot, 'invoke', return_value=True), \
-                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=1)), \
+                patch.object(self.boot, 'run_tool', return_value=(13, 1)), \
                 patch.object(self.boot, 'wait_for_web') as check:
             self.assertFalse(self.boot.restore(self.image, self.home))
             self.assertFalse(self.boot.gate.exists())
@@ -209,7 +207,7 @@ class Checkpoint(unittest.TestCase):
             (self.boot.route/'after').write_bytes(b'b'*64)
             return True
         with patch.object(Path, 'is_socket', return_value=True), \
-                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'run_tool', return_value=(13, 0)), \
                 patch.object(self.boot, 'invoke', side_effect=mismatch), \
                 patch.object(self.boot, 'wait_for_web') as check:
             self.assertFalse(self.boot.restore(self.image, self.home))
@@ -254,28 +252,54 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual(self.boot.inventory(self.image), json.loads(self.saved.read_text())['files'])
 
     def test_criu_counts_only_its_own_native_entries(self):
-        proc = Mock(pid=13)
-        proc.wait.return_value = 0
-        with patch.object(self.boot.sp, 'Popen', return_value=nullcontext(proc)), \
+        with patch.object(self.boot, 'run_tool', return_value=(13, 0)), \
                 patch.object(Path, 'read_text', return_value='header\n13 1 87\n37 1 119\n'):
             self.assertTrue(self.boot.invoke(self.image, 'restore'))
         self.assertIn('aot 87', self.boot.result.read_text())
         self.assertRegex(self.boot.result.read_text(), r'childcpu [0-9]+')
-        proc.wait.side_effect = sp.TimeoutExpired('criu', 120)
-        with patch.object(self.boot.sp, 'Popen', return_value=nullcontext(proc)), \
-                self.assertRaises(sp.TimeoutExpired):
-            self.boot.invoke(self.image, 'restore')
-        proc.kill.assert_called_once()
+
+    def test_guest_command_redirects_and_reaps(self):
+        log = self.boot.route/'redirect'
+        with log.open('wb') as f:
+            pid, code = self.boot.run_tool(['/bin/sh', '-c', 'echo test >&2; exit 3'], 5, log=f)
+        self.assertEqual(code, 3)
+        self.assertEqual(log.read_bytes(), b'test\n')
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        with self.assertRaises(TimeoutError):
+            self.boot.run_tool(['/bin/sleep', '60'], .05)
+
+    def test_local_probe_requires_complete_valid_headers(self):
+        cases = [
+            ([b'HTTP/1.1 4', b'01 Unauthorized\r\nX-Example: value\r\n\r', b'\nbody'], 401),
+            ([b'HTTP/1.0 404 Not Found\r\n\r\n'], 404),
+            ([b'HTTP/1.1 200 OK\r\n\r\nHTTP/1.1 401 Unauthorized'], 200),
+            ([b'HTTP/1.1 401 Bad\r\n', b''], ConnectionError),
+            ([b'HTTP/1.1 4010 Bad\r\n\r\n'], ValueError),
+            ([b'HTTP/1.1 401 OK\r\ninvalid field\r\n\r\n'], ValueError),
+            ([b'a' * 4096] * 4, TimeoutError),
+        ]
+        for blocks, expected in cases:
+            with self.subTest(expected=expected), patch.object(socket, 'socket') as factory:
+                conn = factory.return_value.__enter__.return_value
+                conn.recv.side_effect = blocks
+                if isinstance(expected, int):
+                    self.assertEqual(self.boot.probe(3), expected)
+                else:
+                    with self.assertRaises(expected):
+                        self.boot.probe(3)
+                conn.connect.assert_called_once_with(('10.0.2.15', 8080))
+                req, = conn.sendall.call_args.args
+                self.assertEqual(req, b'GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n')
+                factory.return_value.__exit__.assert_called_once()
 
     def test_report_excludes_raw_errors(self):
-        with patch.object(self.boot.sp, 'Popen') as command:
-            def failure(args, **kwargs):
+        with patch.object(self.boot, 'run_tool') as command:
+            def failure(args, timeout, **kwargs):
                 log = args[args.index('-o') + 1]
                 self.assertNotEqual(log.parent, self.image)
                 log.write_text('Error (test.c:42): Permission denied: private fixture')
-                proc = Mock(pid=13)
-                proc.wait.return_value = 1
-                return nullcontext(proc)
+                return 13, 1
             command.side_effect = failure
             self.assertFalse(self.boot.invoke(self.image, 'dump'))
             self.assertEqual(command.call_args.kwargs['env']['CRIU_FAULT'], '135')
@@ -422,12 +446,8 @@ module.exports = async (ctx, docs) => {
                     self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4)
                     if not stage:
                         wait_for('connected')
-                        client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
-                        try:
-                            client.request('GET', '/')
-                            self.assertEqual(client.getresponse().status, 401)
-                        finally:
-                            client.close()
+                        probe = runpy.run_path(str(fixture/'boot.py'))['probe']
+                        self.assertEqual(probe(3, '127.0.0.1'), 401)
                         self.assertTrue(before and before == records(), 'persisted data changed on reopen')
                 finally:
                     relay.close()

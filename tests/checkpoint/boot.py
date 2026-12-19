@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import pwd
 import re
-import subprocess as sp
 
 base = Path('/var/lib/dsh-checkpoint')
 result = Path('/run/checkpoint-status')
@@ -24,6 +23,33 @@ started = time.monotonic()
 def record(*fields):
     with result.open('a') as out:
         print(round(1000 * (time.monotonic() - started)), *fields, file=out)
+
+
+def run_tool(argv, timeout, *, log=None, env=None):
+    # All warm-path tools are fixed guest binaries. No shell, PATH lookup or
+    # inherited pipes. Keep subprocess (UID handling) for the cold Web launch.
+    actions = []
+    if log is not None:
+        actions = [(os.POSIX_SPAWN_DUP2, log.fileno(), fd) for fd in (1, 2)]
+    pid = os.posix_spawn(argv[0], list(map(os.fspath, argv)), os.environ if env is None else env, file_actions=actions)
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            child, status = os.waitpid(pid, os.WNOHANG)
+            if child:
+                return pid, os.waitstatus_to_exitcode(status)
+            if time.monotonic() >= deadline:
+                raise TimeoutError('guest tool deadline')
+            time.sleep(.01)
+    except ChildProcessError:
+        raise
+    except BaseException:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+        raise
 
 
 def invoke(directory, action, *args):
@@ -40,18 +66,13 @@ def invoke(directory, action, *args):
         env['CRIU_FAULT'] = '135'  # FI_DONT_USE_PAGEMAP_SCAN on the pinned version
     before = os.times()
     with (logs / 'stderr').open('wb') as err:
-        with sp.Popen(cmd, stdout=err, stderr=err, env=env) as proc:
-            try:
-                status = proc.wait(timeout=120)
-            except sp.TimeoutExpired:
-                proc.kill()
-                raise
+        pid, status = run_tool(cmd, 120, log=err, env=env)
     record(action, status)
     # Read the exited process's slot before any further guest command.
     # Absence of diagnostics must not affect the restore decision.
     try:
         rows = Path('/proc/harmosail_aot').read_text().splitlines()[1:]
-        hits = sum(int(count) for pid, _, count in map(str.split, rows) if pid == str(proc.pid))
+        hits = sum(int(count) for task, _, count in map(str.split, rows) if task == str(pid))
     except (OSError, ValueError):
         hits = -1
     record('aot', hits)
@@ -90,18 +111,41 @@ def wait_for(path, proc=None, timeout=30):
     return False
 
 
+def probe(timeout, address='10.0.2.15'):
+    # Plain HTTP/1.x on the guest's numeric address only. No resolver, TLS,
+    # redirect, cookies or external proxy. Never log or forward response text.
+    import socket
+    deadline = time.monotonic() + timeout
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conn:
+        conn.settimeout(timeout)
+        conn.connect((address, 8080))
+        conn.sendall(b'GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n')
+        buf = bytearray()
+        while b'\r\n\r\n' not in buf:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or len(buf) >= 16384:
+                raise TimeoutError('incomplete local HTTP headers')
+            conn.settimeout(remaining)
+            block = conn.recv(min(4096, 16384 - len(buf)))
+            if not block:
+                raise ConnectionError('short local response')
+            buf.extend(block)
+    lines = bytes(buf).partition(b'\r\n\r\n')[0].split(b'\r\n')
+    status = re.fullmatch(rb'HTTP/1\.[01] ([1-5][0-9]{2}) [ -~]*', lines[0])
+    if not status or any(not re.fullmatch(rb'[-A-Za-z0-9_]+:[\t -~]*', line) for line in lines[1:]):
+        raise ValueError('invalid local HTTP response')
+    return int(status[1])
+
+
 def wait_for_web():
-    import http.client
     # A restored JS stack can prove its identity before libuv starts listening.
     # Leave time for sync and the broker's 160 s handoff deadline.
     until = min(time.monotonic() + 90, started + 145)
     last_errno = 0
     pending_route = False
     while (remaining := until - time.monotonic()) > 0:
-        client = http.client.HTTPConnection('10.0.2.15', 8080, timeout=min(3, remaining))
         try:
-            client.request('GET', '/', headers={'Host': '127.0.0.1:8080'})
-            status = client.getresponse().status
+            status = probe(min(3, remaining))
             # DSH binds before registering the fallback for /. During this
             # interval even the correct Host can receive a temporary 404.
             if status != 404:
@@ -110,9 +154,7 @@ def wait_for_web():
             pending_route = True
         except OSError as error:
             last_errno = error.errno or 0
-        finally:
-            client.close()
-        time.sleep(.1)
+        time.sleep(.05)
     if pending_route:
         record('http', 404)
     record('failure', 'HttpTimeout', last_errno)
@@ -124,6 +166,7 @@ def wait_for_web():
 
 @contextmanager
 def instance(command, home):
+    import subprocess as sp
     user = pwd.getpwnam('dsh')
     env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
                SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
@@ -215,7 +258,7 @@ def restore(image, home):
     # The template was made against a new tmpfs directory. Expose the
     # persistent home only now, while the restored main thread is parked.
     # This mountpoint has a root-owned parent, outside the broker's directory.
-    if sp.run(['mount', '-o', 'bind', '/home/dsh', home], timeout=10).returncode:
+    if run_tool(['/bin/busybox', 'mount', '-o', 'bind', '/home/dsh', home], 10)[1]:
         record('failure', 'HomeMount', 0)
         return False
     record('location', 'home')
@@ -232,8 +275,8 @@ def restore(image, home):
         record('proof', 0)
         return False
     record('location', 'memory')
-    # Import the HTTP stack while Node reloads the persistent profile.
-    import http.client
+    # Preload the socket module while the guest reloads the profile.
+    import socket
     if not wait_for(route / 'profile', timeout=60):
         record('failure', 'Profile', 0)
         return False
@@ -264,7 +307,7 @@ def run():
         return
     os.chdir(base)
     if not Path('/sys/fs/cgroup/cgroup.controllers').exists():
-        sp.run(['mount', '-t', 'cgroup2', 'none', '/sys/fs/cgroup'], timeout=8)
+        run_tool(['/bin/busybox', 'mount', '-t', 'cgroup2', 'none', '/sys/fs/cgroup'], 8)
     user = pwd.getpwnam('dsh')
     route.mkdir(mode=0o700)
     os.chown(route, user.pw_uid, user.pw_gid)
@@ -282,13 +325,13 @@ def run():
     # The first save probes the loader. Reopens run the same binary
     # directly and still require a successful restore and memory proof.
     if not (base / 'web').exists():
-        if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
+        if run_tool([tool, '--version'], 15)[1]:
             record('loader failed')
             return
         record('loader ok')
     if Path(__file__).with_name('profile-check.cjs').is_file():
         # Never send the synthetic account's requests to an external service.
-        if sp.run(['/bin/busybox', 'route', 'del', 'default'], timeout=5).returncode:
+        if run_tool(['/bin/busybox', 'route', 'del', 'default'], 5)[1]:
             record('failure', 'Offline', 0)
             return
     web_experiment()
