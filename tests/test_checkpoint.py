@@ -162,6 +162,20 @@ class Checkpoint(unittest.TestCase):
             tool.assert_not_called()
         self.assertTrue(self.saved.exists())
 
+    def test_empty_profile_never_reaches_http_probe(self):
+        def restore(*args):
+            (self.boot.route/'after').write_bytes(b'a'*64)
+            (self.boot.route/'profile').touch()
+            return True
+
+        with patch.object(Path, 'is_socket', return_value=True), \
+                patch.object(self.boot.sp, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.boot, 'invoke', side_effect=restore), \
+                patch.object(self.boot, 'wait_for_web') as probe:
+            self.assertFalse(self.boot.restore(self.image, self.home))
+            probe.assert_not_called()
+        self.assertIn('failure ProfileFormat 0', self.boot.result.read_text())
+
     def test_broker_timeout_after_restore_does_not_mount_or_release(self):
         with patch.object(self.boot, 'invoke', return_value=True) as tool, \
                 patch.object(self.boot.sp, 'run') as mount, patch.object(self.boot.time, 'sleep'):
@@ -265,13 +279,16 @@ class WebRelay(unittest.TestCase):
     def test_invalid_credentials_block_handoff_without_rewriting(self):
         self.run_profile([0], blocked=('.credentials.yaml', b'records: ['))
 
+    def test_profile_marker_is_invisible_until_written(self):
+        self.run_profile([1, 0], pause_write=True)
+
     def test_malformed_schedule_cannot_be_replaced_by_an_empty_scheduler(self):
         self.run_profile([0], blocked=('storages/schedule.json', b'{"unit":'))
 
     def test_explicitly_disabled_storage_stays_disabled(self):
         self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
 
-    def run_profile(self, stages, blocked=None):
+    def run_profile(self, stages, blocked=None, pause_write=False):
         fixture = Path(__file__).parent/'checkpoint'
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             root = Path(tmp)
@@ -280,6 +297,23 @@ class WebRelay(unittest.TestCase):
             route = root/'checkpoint-web'
             code = (fixture/'barrier.cjs').read_text().replace('/run/', tmp + '/')
             code = code.replace('/home/dsh/Documents', str(root/'persistent-documents'))
+            if pause_write:
+                # Stop exactly between creation and write, even on a fast host.
+                code += """
+const write = fs.writeFileSync
+fs.writeFileSync = function (name, data, options) {
+  if (name !== route + 'profile.tmp' && name !== route + 'profile') {
+    return write.apply(this, arguments)
+  }
+  const fd = fs.openSync(name, options.flag)
+  try {
+    mark('opened')
+    const sleep = new Int32Array(new SharedArrayBuffer(4))
+    while (!fs.existsSync(route + 'continue')) Atomics.wait(sleep, 0, 0, 10)
+    write(fd, data)
+  } finally { fs.closeSync(fd) }
+}
+"""
             (root/'barrier.cjs').write_text(code)
             documents = root/'persistent-documents'
             overlay = root/'workspace.yml'
@@ -362,6 +396,10 @@ module.exports = async (ctx, docs) => {
                         self.assertFalse((route/'listening').exists())
                         self.assertTrue((home/'.dsh'/name).read_bytes() == content)
                         return
+                    if pause_write:
+                        wait_for('opened')
+                        self.assertFalse((route/'profile').exists())
+                        (route/'continue').touch()
                     wait_for('profile')
                     self.assertEqual((route/'profile').read_text(), str(stage))
                     self.assertTrue((route/'configured').is_dir() and (route/'reloaded').is_dir())

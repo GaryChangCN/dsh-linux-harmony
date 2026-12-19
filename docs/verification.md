@@ -72,6 +72,8 @@ python3 scripts/build.py --runtime .work/linked-reuse/runtime.zip
 
 `location configured-N` 和 `location reloaded-N` 的后缀为从内存证明文件写完到配置生效、存储重载结束的累计毫秒数。出现 `location theme-N` 表示只更新了主题插件。后缀来自同次引导的临时文件时间，仅用于定位瓶颈。行首时间是控制程序采集标记时的时间。
 
+重载完成后，DSH 先写完临时文件，再在同一 tmpfs 上创建硬链接发布阶段编号。控制程序发现空值或非法编号时记录 `failure ProfileFormat 0` 并停止交付。回归测试在文件创建后、写入前暂停进程，检查控制程序轮询的路径此时仍不可见。只看到 `done` 不能证明恢复成功。
+
 1. 在新实验盘首次启动后，读取终端的 `/run/checkpoint-status`，确认依次出现 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`location template-…`、`restore 0`、`location home`、`location memory`、`location profile-N`、`proof 1`、`http 401`、`done`。确认对话页有输入控件。记录模板编号和运行页耗时。
 2. 明确指定授权设备，强停应用，确认旧宿主消失，再打开并确认进程更换。每次核对同一模板编号以及完整的恢复、内存证明、HTTP 和页面结果。检查不再出现初始化、保存和备用进程报告。连续至少五次，无需等待后台准备。额外测试可在启动中强停，确认下一次仍恢复原模板。
 3. 记录来宾脚本、应用页面和自动化观察三种不同计时口径。保留实验盘，覆盖装回原日常版，核对首页和设备设置。

@@ -216,6 +216,7 @@ def restore(image, home):
     with open(os.open(route / 'profile', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
         phase = src.read(10)
     if not re.fullmatch(rb'[0-9]{1,9}', phase):
+        record('failure', 'ProfileFormat', 0)
         return False
     # Report only intervals from fixed tmpfs markers, not paths or wall time.
     start = (route / 'after').lstat().st_mtime_ns
