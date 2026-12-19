@@ -1,48 +1,86 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Only the disposable Web fixture loads this module. No user profile or clients.
-// CRIU cannot resolve the overlay inode handles of inotify watches on UML.
-// Keep Chokidar's change detection without persisting those handles.
+// Only the isolated Web fixture uses this preload. No real user profile.
 process.env.CHOKIDAR_USEPOLLING = 'true'
 process.env.CHOKIDAR_INTERVAL = '1000'
 const net = require('node:net')
 const fs = require('node:fs')
 const crypto = require('node:crypto')
+const { registerHooks } = require('node:module')
 const listen = net.Server.prototype.listen
+const route = '/run/checkpoint-web/'
+const pending = 'checkpoint-pending'
+let activate
 
-if (process.env.DSH_CHECKPOINT_PARK === '1') {
-  // This wait ends before loading DSH. Never checkpoint the timed wait.
-  const pause = new Int32Array(new SharedArrayBuffer(4))
-  let attempts = 0
-  while (!fs.existsSync('/run/checkpoint-warmup')) {
-    if (++attempts > 2400) process.exit(1)
-    Atomics.wait(pause, 0, 0, 100)
+// Do not snapshot the browser signing key, a launch token or an authenticated
+// URL. Only defer this pinned DSH version's BrowserAuth factory. Its normal
+// request checks, cookie format and token exchange still run after activation.
+const defer = Symbol.for('dsh.checkpoint.defer')
+globalThis[defer] = create => {
+  if (activate) process.exit(1)
+  let base
+  activate = () => {
+    if (!base) process.exit(1)
+    // Read directly from the new guest, never from a restored userspace pool.
+    const entropy = Buffer.alloc(64)
+    const fd = fs.openSync('/dev/urandom', 'r')
+    try {
+      if (fs.readSync(fd, entropy, 0, entropy.length, null) !== entropy.length) process.exit(1)
+    } finally { fs.closeSync(fd) }
+    const auth = create(entropy.subarray(0, 32), entropy.subarray(32))
+    delete pendingAuth.authenticatedUrl
+    Object.setPrototypeOf(pendingAuth, auth)
+    return auth.authenticatedUrl(base)
   }
-  delete process.env.DSH_CHECKPOINT_PARK
+  const pendingAuth = {
+    authenticatedUrl(url) {
+      if (String(url) !== 'http://127.0.0.1:8080/') process.exit(1)
+      base = url
+      return pending
+    }
+  }
+  return pendingAuth
 }
+const hook = registerHooks({
+  load(url, context, next) {
+    if (!url.endsWith('/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js')) return next(url, context)
+    const source = fs.readFileSync(new URL(url), 'utf8')
+    const original = 'return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays);'
+    if (crypto.createHash('sha256').update(source).digest('hex') !==
+        '0ebcca7583e082716f79b0b55bc1749d48269cc8db2989b043b321b57abd3684' ||
+        source.split(original).length !== 2) process.exit(1)
+    const factory = `return globalThis[Symbol.for('dsh.checkpoint.defer')]((secret, token) => {
+      PROCESS_LAUNCH_TOKENS.set(processOwner, encodeBase64Url(token));
+      return new BrowserAuth(processOwner, secret, maxAgeDays);
+    });`
+    return { format: 'module', shortCircuit: true, source: source.replace(original, factory) }
+  }
+})
 
 function mark(stage) {
-  try { fs.mkdirSync('/run/checkpoint-web/' + stage) } catch {}
+  try { fs.mkdirSync(route + stage) } catch {}
 }
 
-function resume(server, host, address) {
-  if (server.listening || server.address() !== null) process.exit(1)
+function resume(server, host) {
+  if (!activate || server.listening || server.address() !== null) process.exit(1)
+  hook.deregister()
+  delete globalThis[defer]
   const key = crypto.randomBytes(32)
   function prove(file) {
-    fs.writeFileSync(file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
-    fs.renameSync(file + '.tmp', file)
+    fs.writeFileSync(route + file + '.tmp', crypto.createHash('sha256').update(key).digest('hex'), { flag: 'wx' })
+    fs.renameSync(route + file + '.tmp', route + file)
   }
   prove('before')
-  // The guest clock starts over. Don't checkpoint a timed futex wait.
+  // The guest clock starts over. Don't capture a timed futex wait.
   let polls = 0
   while (!fs.existsSync('/run/checkpoint-release')) {
     if (++polls > 2000000) process.exit(1)
   }
   prove('after')
-  // Never replay DSH's original listen callback or restore a broker connection.
-  // The address has not been published. This image is consumed only once.
+  const address = activate()
+  if (!/^http:\/\/127\.0\.0\.1:8080\/\?token=[\w-]{43}$/.test(address)) process.exit(1)
   listen.call(server, 8080, host, () => {
     mark('listening')
-    const relay = net.createConnection('/run/checkpoint-web/broker')
+    const relay = net.createConnection(route + 'broker')
     relay.on('connect', () => {
       mark('connected')
       relay.write(address + '\n')
@@ -60,18 +98,13 @@ net.Server.prototype.listen = function (...args) {
   if (!['10.0.2.15', '127.0.0.1'].includes(host) || typeof args[2] !== 'function') process.exit(1)
   const log = console.log
   console.log = (line, ...rest) => {
-    const match = /^dsh web: (http:\/\/127\.0\.0\.1:8080\/\?token=[\w-]+)$/.exec(line)
-    if (!match) return log.call(console, line, ...rest)
+    if (line !== 'dsh web: ' + pending) return log.call(console, line, ...rest)
     console.log = log
     if (!this.listening) process.exit(1)
-    // DSH announces only after the loader settles and startup checks finish.
-    // Let libuv drain the close before the supervisor captures the process.
     this.close(error => {
       if (error) process.exit(1)
-      setImmediate(() => setImmediate(() => resume(this, host, match[1])))
+      setImmediate(() => setImmediate(() => resume(this, host)))
     })
   }
-  // Use an ephemeral loopback socket during initialization. This also lets a
-  // clean standby warm up while a previously restored service owns port 8080.
   return listen.call(this, 0, '127.0.0.1', args[2])
 }

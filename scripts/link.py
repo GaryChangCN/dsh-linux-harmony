@@ -23,7 +23,7 @@ def validate(image, pack):
     return release['system_sha256']
 
 
-def link(sdk, alpine, output, wide=True):
+def link(sdk, alpine, output, wide=True, *, checkpoint_revision=None):
     pack = alpine/'pack'
     image = alpine/'alpine.erofs'
     sha = validate(image, pack)
@@ -55,9 +55,14 @@ def link(sdk, alpine, output, wide=True):
     with compressed.open('rb') as data:
         stored_sha = digest(data)
     size = image.stat().st_size
+    metadata = {}
+    if checkpoint_revision:
+        if not (pack/'checkpoint-web').is_file():
+            raise ValueError('Expected an isolated Web experiment')
+        metadata['checkpointRevision'] = checkpoint_revision
     with ZipFile(output/'runtime.tmp', 'w') as archive:
         archive.writestr('format', 'dsh-alpine-aot-v1')
-        archive.writestr(MANIFEST, json.dumps(dict(size=size,allocated=size,sha256=sha,
+        archive.writestr(MANIFEST, json.dumps(dict(**metadata, size=size,allocated=size,sha256=sha,
                                                     checkpointTest=(pack/'checkpoint-test').is_file(),
                                                     checkpointWeb=(pack/'checkpoint-web').is_file(),
                                                     aot=inputs, compressedSha256=stored_sha, compressed=compressed.stat().st_size)))

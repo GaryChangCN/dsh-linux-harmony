@@ -58,14 +58,20 @@
 
 真机实验只在实验分支手动运行两次 `full-hap.yml`，分别选择 `component=kernel` 和 `component=alpine`，两次都传 `checkpoint=true`。测试镜像会在自己的 `harmosail-vm-dsh-checkpoint-web-<镜像摘要前12位>.erofs` 和配套可写盘上启动。保留 pack 内的测试标记，使用同分支的链接器和宿主。仅供本地调试，禁止分发或用作日常镜像。
 
-测试镜像禁用常规 Web 自动启动。首次准备检查点时显示服务未启动，实验进程使用非特权用户和空白主目录。勿在实验镜像内登录或放入用户数据。
+也可在本机复用指定的已验证实验产物，无需更改只读镜像或 AOT 代码。执行以下命令后用标准流程构建 HAP，仅在本机签名。脚本校验固定内核和 EROFS，使用鸿舟工具在临时 SDK 副本里更新 initramfs。仅在独立实验盘首次引导时把测试脚本复制到可写层。实验盘文件名在 EROFS 摘要前增加 12 位 initramfs 摘要和连字符。不要去掉该标记或覆盖已有实验盘。
 
-1. 首次启动后，在终端读取 `/run/checkpoint-status`。确认 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`done` 依次出现。这时 DSH 已经公布就绪信号并关闭临时监听。
-2. 强停宿主并确认进程消失，再次打开确认是新进程。控制程序校验 Linux 启动标识已变化并检查转交通道后才消费检查点。读取同一文件，核对 `restore 0`、`proof 1`、`http 401`、`done`。在「设置 → 启动耗时」记录分段耗时，对话页确认实际控件。预览说明可能先出现，单独记录继续后显示输入控件的时间。
-3. 首次恢复时另一个 Node 进程已在预加载阶段等待。第一次恢复校验完成 30 秒后，测试程序通过根用户创建的标记解除等待，开始在另一份空白环境中准备第二份检查点。读取 `/run/checkpoint-next`，其计时从第二份准备开始。确认步骤 1 的完整保存序列后再执行一次步骤 2。两次的恢复结果都读 `/run/checkpoint-status`。不得用前一轮的状态作证。
-4. 两次恢复后不再自动创建检查点。保留实验盘，覆盖装回测试前的正常调试版本，确认页面和设备设置。
+```sh
+python3 tests/checkpoint/relink.py .work/cloud/50355797464/kernel/payload/sdk .work/cloud/50481590767/alpine/payload .work/linked-reuse
+python3 scripts/build.py --runtime .work/linked-reuse/runtime.zip
+```
 
-也可在实验分支手动运行 `component=all`、`checkpoint=true`，关闭 `compare_cache`，用原生 ARM64 runner 验证三次独立引导。第一次只保存，第二次要求恢复、转交和独立准备下一份检查点，第三次要求恢复和转交。每次重开都需验证未授权响应、兑换令牌、读取 HTML，且两次启动地址必须不同。该模式跳过云端 HAP 打包。只在本机解密 `timings`，其中 `status` 和 `standby` 为来宾脚本相对毫秒，`total_ms` 从启动执行器计至读取 HTML，不含鸿蒙和 ArkWeb。真实可写层只在 runner 临时目录中使用，不上传检查点。
+实验只允许空白主目录，禁止登录、发送消息或写入真实数据。
+
+1. 在新实验盘首次启动后，读取终端的 `/run/checkpoint-status`，确认依次出现 `location initialized`、线程数、`prepared`、`dump 0`、`saved`、`location template-…`、`restore 0`、`proof 1`、`http 401`、`done`。确认对话页有输入控件。记录模板编号和「设置 → 启动耗时」中的分段时间。
+2. 明确指定授权设备，强停应用，确认旧宿主消失，再打开并确认进程更换。每次核对同一模板编号以及完整的恢复、内存证明、HTTP 和页面结果。检查不再出现初始化、保存和备用进程报告。连续至少五次，无需等待后台准备。额外测试可在启动中强停，确认下一次仍恢复原模板。
+3. 记录来宾脚本、应用页面和自动化观察三种不同计时口径。保留实验盘，覆盖装回原日常版，核对首页和设备设置。
+
+云端选择 `component=all`、`checkpoint=true`，关闭 `compare_cache`。原生 ARM64 runner 六次独立引导同一测试盘，校验只保存一次、模板编号不变、每次启动令牌不同，逐次兑换令牌并读取 HTML。此模式跳过云端 HAP 打包。仅在本机解密 timings，total_ms 计至读取 HTML，不含鸿蒙和 ArkWeb。临时可写层和检查点不上传。
 
 测试专用 CRIU 4.1.1 从 Debian 源码包构建。仅在真机的 47 位 ARM64 UML 地址空间末端确认存在单页 4 KiB 的内核信号返回映射后才运行。保存时按内核特殊映射分类，恢复时保留新内核提供的该页，避免按普通用户页复制。该工具只供此测试环境使用。
 
@@ -95,7 +101,7 @@ unshare -Urnmpf --mount-proc python3 -I -S /opt/checkpoint/roundtrip.py node
 
 ### Web 恢复与转交
 
-设置 `DSH_TEST_BIN` 后运行 `python3 -m unittest discover -s tests -p test_checkpoint.py`。本机回环端口 8080 需空闲。测试模拟引导和恢复事件，用真实 DSH 检查解除等待前后的摘要、未授权请求返回 401、验证完成前不转交地址、兑换后读取 HTML，转交通道关闭后子进程退出，以及两个独立实例间的令牌轮换和旧令牌拒绝。此测试不运行 CRIU。
+设置 `DSH_TEST_BIN` 后运行 `python3 -m unittest discover -s tests -p test_checkpoint.py`。本机回环端口 8080 需空闲。测试模拟引导和恢复事件，用真实 DSH 检查解除等待前后的摘要、未授权请求返回 401、验证完成前不转交地址、兑换后读取 HTML，转交通道关闭后子进程退出，以及独立实例间的令牌轮换、旧令牌及旧 Cookie 拒绝。此测试不运行 CRIU。
 
 在真机上，内存证明通过后，HTTP 探测最多等待 90 秒，并在来宾脚本启动后的第 145 秒截止，给同步和转交留出时间。转交进程从自身启动起最多等 160 秒。DSH 开始监听后，首页路由可能还未注册，此时请求会得到 404。在同一截止时间内重试 404 和连接错误。只有 401 能通过，其他响应立即判失败。若到期仍未通过且期间出现过 404，超时记录前会标出 `http 404`。若出现 `failure HttpTimeout`，末尾数字是最后一次连接错误的 errno，0 表示没有可用的错误码。随后检查以下临时标记，它们仅用于诊断，不作为放行条件。
 
@@ -105,9 +111,9 @@ unshare -Urnmpf --mount-proc python3 -I -S /opt/checkpoint/roundtrip.py node
 | `listening` | Node 发出监听事件 |
 | `connected` | DSH 已连接转交进程的本地套接字 |
 
-若未收到 HTTP 401，即使有内存证明或线程仍在运行，也不能记录成功的首屏耗时。下一轮使用含新脚本的独立镜像，保留已消费的实验盘。
+若未收到 HTTP 401，即使有内存证明或线程仍在运行，也不能记录成功的首屏耗时。记录失败后可再次引导同一模板。修改脚本后应使用独立实验盘。
 
-初始化后的实验实例通过 Chokidar 每秒轮询文件，避免 CRIU 无法解析来宾文件监听句柄而在 `fsnotify.c:284` 保存失败。本机真实 DSH 测试还会检查两个实例在保存前均未调用 `fs.watch`。日常版仍使用默认监听方式。
+初始化后的实验实例通过 Chokidar 每秒轮询文件，避免 CRIU 无法解析来宾文件监听句柄而在 `fsnotify.c:284` 保存失败。本机真实 DSH 测试还会检查各实例在保存前均未调用 `fs.watch`。日常版仍使用默认监听方式。
 
 ### 复现早期监听前检查点的 HTTP 启动时序
 

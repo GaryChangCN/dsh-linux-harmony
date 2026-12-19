@@ -25,22 +25,27 @@ def checkpoint_diagnostics(data):
 
 
 def checkpoint_events(data, saving):
-    # PTY echo, prompts and unrelated serial output never enter the report.
+    # Never accept a new preparation on a supposed warm start.
     events = {}
     for line in data.splitlines():
         match = re.fullmatch(rb'(\d+) (location initialized|threads \d+|prepared|dump 0|saved|'
-                             rb'restore 0|proof 1|http 401|done)', line)
+                             rb'location template-[a-f0-9]{16}|restore 0|proof 1|http 401|done)', line)
         if match:
-            events[match[2].decode()] = int(match[1])
+            tag = match[2].decode()
+            if tag in events:
+                raise RuntimeError('Duplicate checkpoint event')
+            events[tag] = int(match[1])
     tags = list(events)
     if saving:
-        if len(tags) != 6 or not re.fullmatch(r'threads [1-9]\d+', tags[1]):
+        if len(tags) != 10 or not re.fullmatch(r'threads [1-9]\d+', tags[1]):
             raise RuntimeError('Missing initialized multithreaded checkpoint')
-        expected = ['location initialized', tags[1], 'prepared', 'dump 0', 'saved', 'done']
-    else:
-        expected = ['restore 0', 'proof 1', 'http 401', 'done']
-    if tags != expected or list(events.values()) != sorted(events.values()):
-        raise RuntimeError('Incomplete checkpoint sequence')
+        if tags[:5] != ['location initialized', tags[1], 'prepared', 'dump 0', 'saved']:
+            raise RuntimeError('Incomplete checkpoint save')
+        tags = tags[5:]
+    if (len(tags) != 5 or not tags[0].startswith('location template-')
+            or tags[1:] != ['restore 0', 'proof 1', 'http 401', 'done']
+            or list(events.values()) != sorted(events.values())):
+        raise RuntimeError('Incomplete checkpoint restore')
     return events
 
 
@@ -111,7 +116,6 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
             return wait('output', seconds, b'UML_PASS')
 
         def checkpoint_status(name, saving):
-            # The standby report appears only after the first Web handoff.
             data = command(f'f=/run/checkpoint-{name}; '
                            "until grep -Eq ' (done|failure .*|unsupported layout)$' \"$f\" 2>/dev/null; "
                            'do sleep 1; done; cat "$f"', 360)
@@ -145,7 +149,7 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
             mark('linux_ms', start)
             if checkpoint:
                 try:
-                    token = None if sample == 'prepare' else web()
+                    token = web()
                 except (RuntimeError, TimeoutError):
                     send('open')
                     wait('opened', 30)
@@ -155,9 +159,7 @@ def boot(runner, library, disk, sample, timings, checkpoint=False):
                 send('open')
                 wait('opened', 30)
                 record['status'] = checkpoint_status('status', sample == 'prepare')
-                if sample == 'resume1':
-                    record['standby'] = checkpoint_status('next', True)
-                command('sync')
+                command('test ! -e /run/checkpoint-next')
                 return token
             token = web()
             send('system_info')
@@ -220,13 +222,18 @@ def main():
             # mkfs.erofs runs as root for the checkpoint image. Do not rely
             # on permission to hardlink its output from an unprivileged job.
             shutil.copyfile(image, disk)
-            previous = None
-            for sample in ('prepare', 'resume1', 'resume2'):
+            tokens = set()
+            template = None
+            for sample in ['prepare'] + [f'resume{i}' for i in range(1, 6)]:
                 try:
                     current = boot(runner, library, disk, sample, timings, checkpoint=True)
-                    if previous and previous == current:
+                    if not current or current in tokens:
                         raise RuntimeError('Expected a new DSH launch token')
-                    previous = current
+                    tokens.add(current)
+                    marker, = [k for k in timings[sample]['status'] if k.startswith('location template-')]
+                    if template is not None and template != marker:
+                        raise RuntimeError('Checkpoint was replaced')
+                    template = marker
                 finally:
                     report.write_text(json.dumps(timings))
         return
