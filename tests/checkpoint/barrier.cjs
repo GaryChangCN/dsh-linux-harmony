@@ -9,6 +9,17 @@ const fs = require('node:fs')
 const crypto = require('node:crypto')
 const listen = net.Server.prototype.listen
 
+if (process.env.DSH_CHECKPOINT_PARK === '1') {
+  // This wait ends before loading DSH. Never checkpoint the timed wait.
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  let attempts = 0
+  while (!fs.existsSync('/run/checkpoint-warmup')) {
+    if (++attempts > 2400) process.exit(1)
+    Atomics.wait(pause, 0, 0, 100)
+  }
+  delete process.env.DSH_CHECKPOINT_PARK
+}
+
 function mark(stage) {
   try { fs.mkdirSync('/run/checkpoint-web/' + stage) } catch {}
 }

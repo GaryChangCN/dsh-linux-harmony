@@ -161,16 +161,20 @@ class Checkpoint(unittest.TestCase):
         first.mkdir()
         (first/'saved').touch()
         initial_report = self.boot.result
-        with patch.object(self.boot, 'probe', return_value=False) as run, \
+        with patch.object(self.boot, 'instance') as instance, \
+                patch.object(self.boot, 'probe', return_value=False) as run, \
                 patch.object(self.boot.os, 'sync'), patch.object(self.boot, 'reserve_pids') as reserve, \
                 patch.object(self.boot.time, 'sleep') as sleep:
             self.boot.web_experiment()
             self.assertEqual(run.call_count, 1)
+            instance.return_value.__exit__.assert_called_once()
             sleep.assert_not_called()
+            reserve.reset_mock()
             run.reset_mock()
             run.return_value = True
             self.boot.web_experiment()
             self.assertEqual([call.kwargs['standby'] for call in run.call_args_list], [False, True])
+            self.assertIs(run.call_args.kwargs['parked'], instance.return_value.__enter__.return_value)
             self.assertEqual(self.boot.result.name, 'checkpoint-next')
             self.assertNotIn('begin', initial_report.read_text())
             reserve.assert_called_once_with(6000)
@@ -237,8 +241,10 @@ require('node:module').syncBuiltinESMExports()
             self.addCleanup(proc.kill)
             return proc
 
-        def start_web(home):
+        def start_web(home, parked=False):
             args = dict(env, HOME=str(home), DSH_HOME=str(home/'.dsh'))
+            if parked:
+                args['DSH_CHECKPOINT_PARK'] = '1'
             proc = sp.Popen(command, env=args, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             self.addCleanup(proc.wait, timeout=5)
             self.addCleanup(proc.kill)
@@ -290,6 +296,9 @@ require('node:module').syncBuiltinESMExports()
             return url
 
         relay = start_relay()
+        other = root/'standby'
+        other.mkdir()
+        standby = start_web(other, parked=True)
         child = start_web(root)
         wait_for(route/'broker', child)
         wait_for(root/'before', child)
@@ -305,10 +314,10 @@ require('node:module').syncBuiltinESMExports()
         url = release(root, child)
         # A clean second initialization must reach the same closed-listener
         # barrier without taking the first service's port or touching its HOME.
-        other = root/'standby'
-        other.mkdir()
+        self.assertFalse((other/'.dsh').exists())
+        self.assertFalse((other/'before').exists())
         (root/'checkpoint-release').unlink()
-        standby = start_web(other)
+        (root/'checkpoint-warmup').touch()
         wait_for(other/'before', standby)
         self.assertFalse((other/'native-watch').exists())
         self.assertIsNone(standby.poll())

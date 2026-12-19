@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """One-shot checkpoint test on a dedicated, empty guest disk. No user input."""
+from contextlib import contextmanager, nullcontext
 import hashlib
 import http.client
 import os
@@ -99,47 +100,57 @@ def wait_for_web():
     return False
 
 
-def probe(name, command, *, standby=False):
+@contextmanager
+def instance(command, home, *, parked=False):
+    user = pwd.getpwnam('dsh')
+    home.mkdir(mode=0o700)
+    os.chown(home, user.pw_uid, user.pw_gid)
+    env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
+               SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
+               NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
+    if parked:
+        env['DSH_CHECKPOINT_PARK'] = '1'
+    with sp.Popen(command, env=env, start_new_session=True, cwd=home, user=user.pw_uid,
+                  group=user.pw_gid, extra_groups=[], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                  stderr=sp.DEVNULL) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def probe(name, command, *, standby=False, parked=None):
     record(name)
     slot = name + '-next' if standby else name
     image = base / slot
     home = Path('/var/lib') / ('fixture-' + slot)
     options = ['--shell-job', '--file-locks']
     if not image.exists():
-        user = pwd.getpwnam('dsh')
         image.mkdir(mode=0o700)
-        home.mkdir(mode=0o700)
-        os.chown(home, user.pw_uid, user.pw_gid)
-        env = dict(PATH='/usr/local/bin:/usr/bin:/bin', USER=user.pw_name, HOME=str(home),
-                   SHELL='/bin/bash', DSH_HOME=str(home / '.dsh'), LANG='C.UTF-8',
-                   NARB_DISABLE_NATIVE_CACHE='1', NODE_COMPILE_CACHE='/opt/dsh/v8-cache')
-        with sp.Popen(command, env=env, start_new_session=True, cwd=home, user=user.pw_uid,
-                      group=user.pw_gid, extra_groups=[], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
-                      stderr=sp.DEVNULL) as child:
-            try:
-                if not wait_for(home / 'before', child, 180):
-                    return False
-                with open(os.open(home / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
-                    proof = src.read(65)
-                if not re.fullmatch(rb'[0-9a-f]{64}', proof):
-                    return False
-                if name == 'web':
-                    record('location', 'initialized')
-                (image / 'boot').write_bytes(boot_digest())
-                record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
-                (image / 'proof').write_bytes(proof)
-                record('prepared')
-                if not invoke(image, 'dump', '-t', str(child.pid), *options):
-                    return False
-                child.wait(timeout=10)
-                os.sync()
-                (image / 'saved').touch(exist_ok=False)
-                os.sync()
-                record('saved')
-                return True
-            finally:
-                if child.poll() is None:
-                    child.kill()
+        with (instance(command, home) if parked is None else nullcontext(parked)) as child:
+            if parked is not None:
+                (result.parent / 'checkpoint-warmup').touch(exist_ok=False)
+            if not wait_for(home / 'before', child, 180):
+                return False
+            with open(os.open(home / 'before', os.O_RDONLY | os.O_NOFOLLOW), 'rb') as src:
+                proof = src.read(65)
+            if not re.fullmatch(rb'[0-9a-f]{64}', proof):
+                return False
+            if name == 'web':
+                record('location', 'initialized')
+            (image / 'boot').write_bytes(boot_digest())
+            record('threads', len(list(Path(f'/proc/{child.pid}/task').iterdir())))
+            (image / 'proof').write_bytes(proof)
+            record('prepared')
+            if not invoke(image, 'dump', '-t', str(child.pid), *options):
+                return False
+            child.wait(timeout=10)
+            os.sync()
+            (image / 'saved').touch(exist_ok=False)
+            os.sync()
+            record('saved')
+            return True
     if not (image / 'saved').is_file() or (image / 'consumed').exists():
         record('no image')
         return False
@@ -227,24 +238,27 @@ def web_experiment():
         return
     if not first.exists():
         reserve_pids(3000)
-    ok = probe('web', command, standby=standby)
-    os.sync()
-    record('done')
-
-    # One additional disposable fixture, never a second restore of the
-    # first image. Keep its report separate from the verified broker input.
-    if not ok or standby or not restoring or second.exists():
-        return
-    time.sleep(30)
-    result = result.with_name('checkpoint-next')
-    result.touch(exist_ok=False)
-    result.chmod(0o644)
-    started = time.monotonic()
-    record('begin')
-    reserve_pids(6000)
-    probe('web', command, standby=True)
-    os.sync()
-    record('done')
+    # Start Node near the beginning of the guest clock, just as on boot 1.
+    # Loading the second DSH is gated on successful handoff of the first.
+    home = Path('/var/lib') / 'fixture-web-next'
+    prepare_next = restoring and not standby and not second.exists() and not home.exists()
+    if prepare_next:
+        reserve_pids(6000)
+    with (instance(command, home, parked=True) if prepare_next else nullcontext()) as parked:
+        ok = probe('web', command, standby=standby)
+        os.sync()
+        record('done')
+        if not ok or parked is None:
+            return
+        time.sleep(30)
+        result = result.with_name('checkpoint-next')
+        result.touch(exist_ok=False)
+        result.chmod(0o644)
+        started = time.monotonic()
+        record('begin')
+        probe('web', command, standby=True, parked=parked)
+        os.sync()
+        record('done')
 
 
 if __name__ == '__main__':
