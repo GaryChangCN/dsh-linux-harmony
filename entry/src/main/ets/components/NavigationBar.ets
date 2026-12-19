@@ -16,6 +16,11 @@ export const DESTINATIONS: Destination[] = [
   { title: '设置', icon: $r('sys.symbol.gearshape'), selected: $r('sys.symbol.gearshape_fill') }
 ];
 
+// Shared dimensions keep the last interactive row just above the floating bar.
+export const TAB_HEIGHT = 50;
+export const TAB_MARGIN = 6;
+export const TAB_INSET = TAB_HEIGHT + TAB_MARGIN + 4;
+
 // apiAvailable itself was introduced with API 26.
 export const FLOATING_TABS = deviceInfo.sdkApiVersion >= 26 && deviceInfo.apiAvailable('26.0.0');
 
@@ -31,7 +36,7 @@ export class NavigationBar implements AttributeModifier<TabsAttribute> {
     if (deviceInfo.sdkApiVersion >= 26) {
       if (deviceInfo.apiAvailable('26.0.0')) {
         tabs.barFloatingStyle(this.hidden ? undefined : {
-          barBottomMargin: 10,
+          barBottomMargin: TAB_MARGIN,
           systemMaterial: new uiMaterial.ImmersiveMaterial({
             style: uiMaterial.ImmersiveStyle.ULTRA_THIN, interactive: true, applyShadow: true
           })
@@ -52,21 +57,21 @@ export struct CompactNavigation {
     Row({ space: 2 }) {
       ForEach(DESTINATIONS, (item: Destination, index: number) => {
         Button({ type: ButtonType.Capsule }) {
-          Column({ space: 2 }) {
-            SymbolGlyph(this.tab === index ? item.selected : item.icon).fontSize(22)
+          Column({ space: 1 }) {
+            SymbolGlyph(this.tab === index ? item.selected : item.icon).fontSize(20)
               .fontColor([this.tab === index ? this.p.accent : this.p.secondary])
             Text(item.title).fontSize(11).fontWeight(FontWeight.Medium)
               .fontColor(this.tab === index ? this.p.accent : this.p.secondary)
           }
-        }.layoutWeight(1).height(48).padding(0)
+        }.layoutWeight(1).height(44).padding(0)
           .backgroundColor(this.tab === index ? this.p.selected : Color.Transparent)
           .accessibilityText(item.title).accessibilitySelected(this.tab === index)
           .onClick(() => { this.tab = index; })
       }, (item: Destination) => item.title)
-    }.width('91%').constraintSize({ maxWidth: 440 }).height(60).padding(6)
-      .borderRadius(30).backgroundColor(this.p.dark ? '#88232326' : '#99FFFFFF')
+    }.width('91%').constraintSize({ maxWidth: 440 }).height(TAB_HEIGHT).padding(3)
+      .borderRadius(TAB_HEIGHT / 2).backgroundColor(this.p.dark ? '#88232326' : '#99FFFFFF')
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
       .border({ width: 0.5, color: this.p.dark ? '#36FFFFFF' : '#CCFFFFFF' })
-      .shadow({ radius: 18, offsetY: 4, color: '#20000000' }).margin({ bottom: 10 })
+      .shadow({ radius: 18, offsetY: 4, color: '#20000000' }).margin({ bottom: TAB_MARGIN })
   }
 }

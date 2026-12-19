@@ -51,6 +51,23 @@ export function breadcrumbs(path: string): Place[] {
   return result;
 }
 
+// Compact paths at a known location, keeping every target absolute.
+export function pathBar(path: string, wide: boolean): Place[] {
+  const items = breadcrumbs(path);
+  if (wide) return items;
+  const workspace = items.findIndex((item: Place) => item.path === WORKSPACE);
+  if (workspace >= 0) return items.slice(workspace);
+  if (path.startsWith(HOME + '/')) {
+    return [{ title: '~', path: HOME }, ...items.slice(3)];
+  }
+  return items;
+}
+
+export function gridColumns(width: number): number {
+  // 10 vp outer margins, 5 vp gutters, 81 vp minimum tile width.
+  return Math.max(3, Math.floor((width - 15) / 86));
+}
+
 export function entryType(item: FileEntry): string {
   switch (item.kind) {
     case 'folder': return '文件夹';

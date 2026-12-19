@@ -14,6 +14,8 @@ interface TerminalListItem {
 
 @Component
 export struct TerminalPane {
+  @StorageLink('keyboardVisible') keyboard: boolean = false;
+  @StorageLink('terminalKeysPinned') keysPinned: boolean = false;
   @StorageLink('terminalFontSize') terminalSize: number = 14;
   @StorageLink('appPalette') palette: AppPalette = makePalette('blue', true);
   notify: (message: string) => void = () => {};
@@ -130,7 +132,7 @@ export struct TerminalPane {
   terminalSessionsPanel() {
     Column() {
       Row() {
-        Text('终端会话').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette.foreground)
+        Text('会话').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette.foreground)
         Blank()
         Button({ type: ButtonType.Normal }) {
           Row({ space: 4 }) {
@@ -154,13 +156,19 @@ export struct TerminalPane {
             Column({ space: 8 }) {
               Row({ space: 8 }) {
                 Button() {
-                  Column({ space: 4 }) {
-                    Text(item.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.foreground).width('100%')
-                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(item.exited ? '已退出' : (item.unread ? '有新输出' : (item.id === this.currentTerminal ? '当前终端' : '运行中')))
-                      .fontSize(12).fontColor(this.palette.muted).width('100%')
-                  }.width('100%')
-                }.id('terminal-select-' + item.id).layoutWeight(1).type(ButtonType.Normal).padding(0)
+                  Row({ space: 8 }) {
+                    Text(item.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette.foreground)
+                      .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (item.exited) {
+                      Text('已退出').fontSize(12).fontColor(this.palette.muted)
+                    } else if (item.unread) {
+                      Rect().width(7).height(7).radius(4).fill(this.palette.accent).accessibilityText('有新输出')
+                    } else if (item.id === this.currentTerminal) {
+                      SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([this.palette.accent])
+                    }
+                  }.width('100%').height(40)
+                }.id('terminal-select-' + item.id).layoutWeight(1).accessibilitySelected(item.id === this.currentTerminal)
+                  .type(ButtonType.Normal).padding(0)
                   .backgroundColor(Color.Transparent).onClick(() => {
                     this.sessions.select(item.id); this.terminalDrawer = false;
                   })
@@ -182,7 +190,7 @@ export struct TerminalPane {
                     .onClick(() => { this.sessions.rename(item.id, this.renameValue); this.renameTerminal = ''; })
                 }
               }
-            }.width('100%').padding(14).borderRadius(12)
+            }.width('100%').padding({ left: 12, right: 8, top: 4, bottom: 4 }).borderRadius(12)
               .backgroundColor(item.id === this.currentTerminal ? this.palette.selected : this.palette.raised)
           }, (item: TerminalListItem) => JSON.stringify(item))
         }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
@@ -240,7 +248,7 @@ export struct TerminalPane {
         if (this.following) this.scroller.scrollEdge(Edge.Bottom);
       })
     }.id('uml-scrollback').width('100%').height('100%').align(Alignment.TopStart)
-      .padding({ left: 14, right: 12, top: 12, bottom: 8 })
+      .padding({ left: 9, right: 9, top: 6, bottom: 4 })
       .onClick(() => {
         if (this.following && !this.editingLine && !this.terminalExited) {
           this.getUIContext().getFocusController().requestFocus('uml-command');
@@ -308,25 +316,39 @@ export struct TerminalPane {
 
   build() {
     Column() {
-      Row({ space: 10 }) {
+      Row({ space: 4 }) {
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 7 }) {
             SymbolGlyph($r('sys.symbol.rectangle_stack')).fontSize(18).fontColor([this.palette.accent])
             Text(this.name || '终端').fontWeight(FontWeight.Medium).fontSize(16).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 160 })
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.following || this.keysPinned ? 136 : 96 })
               .fontColor(this.palette.foreground)
             if (this.unread) { Rect().width(7).height(7).radius(4).fill(this.palette.accent) }
             SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([this.palette.muted])
           }
-        }.height(40).padding({ left: 14, right: 14 }).backgroundColor(this.palette.surface)
+        }.height(40).padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
           .accessibilityText('切换终端会话，' + this.name)
           .onClick(() => { this.terminalDrawer = true; })
         Blank()
+        if (!this.keyboard && this.currentTerminal && !this.terminalExited) {
+          if (!this.following && !this.keysPinned) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.arrow_down')).fontSize(18).fontColor([this.palette.accent])
+            }.width(40).height(40).padding(0).backgroundColor(this.palette.selected)
+              .accessibilityText('回到最新输出').onClick(() => this.follow(true))
+          }
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.keysPinned ? $r('sys.symbol.keyboard_fill') : $r('sys.symbol.keyboard'))
+              .fontSize(21).fontColor([this.palette.accent])
+          }.width(40).height(40).padding(0).backgroundColor(this.keysPinned ? this.palette.selected : Color.Transparent)
+            .accessibilityText(this.keysPinned ? '收起快捷键' : '展开快捷键').accessibilitySelected(this.keysPinned)
+            .onClick(() => { this.keysPinned = !this.keysPinned; })
+        }
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.plus')).fontSize(19).fontColor([this.palette.accent])
-        }.width(40).height(40).backgroundColor(this.palette.surface).accessibilityText('新建终端')
+        }.width(40).height(40).backgroundColor(Color.Transparent).accessibilityText('新建终端')
           .enabled(!this.opening && this.terminalItems.length < 8).onClick(() => this.sessions.create())
-      }.width('100%').height(56).padding({ left: 16, right: 16 })
+      }.width('100%').height(44).padding({ left: 4, right: 6 })
       if (!this.currentTerminal && this.opening) {
         Column({ space: 12 }) {
           LoadingProgress().width(22).height(22).color(this.palette.accent)
@@ -346,14 +368,16 @@ export struct TerminalPane {
             Button('重新打开').fontSize(14).fontColor(this.palette.onAccent).backgroundColor(this.palette.accent)
               .onClick(() => this.reopen())
           }.height(48)
-        } else {
+        } else if (this.keyboard || this.keysPinned) {
           this.terminalShortcuts()
         }
       }
     }.width('100%').height('100%').backgroundColor(this.palette.background)
       .padding({ bottom: this.inset })
       .bindSheet($$this.terminalDrawer, this.terminalSessionsPanel(), {
-        preferType: SheetType.BOTTOM, width: '100%', height: '65%',
+        preferType: SheetType.BOTTOM, width: '100%',
+        height: this.terminalItems.length > 5 ? '65%' :
+          122 + 56 * Math.max(1, this.terminalItems.length) + (this.renameTerminal ? 50 : 0),
         backgroundColor: this.palette.surface, showClose: false, dragBar: true
       })
   }

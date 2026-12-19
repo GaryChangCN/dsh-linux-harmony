@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { LengthMetrics } from '@kit.ArkUI';
 import { AppPalette, makePalette } from '../theme/Appearance';
-import { FilePreview, FileEntry, Folder, Place, WORKSPACE, HOME, PLACES, parentPath, childPath, breadcrumbs,
+import { FilePreview, FileEntry, Folder, Place, WORKSPACE, HOME, PLACES, parentPath, childPath, pathBar, gridColumns,
   fileSize, entryType, fileType, visibleFiles } from '../runtime/FileView';
 
 // Large guest directories should only instantiate rows inside the viewport.
@@ -37,9 +37,8 @@ export struct WorkspacePane {
   @Prop hint: string;
   @Prop operation: string;
   @Prop progress: number;
-  @Prop wide: boolean;
+  @Prop @Watch('updatePath') wide: boolean;
   @State private columns: number = 3;
-  @State private compact: boolean = false;
   browse: (path: string, hidden: boolean) => void = () => {};
   transfer: (name: string) => void = () => {};
   preview: (name: string) => Promise<FilePreview> = () => Promise.reject(new Error('文件通道不可用'));
@@ -78,9 +77,13 @@ export struct WorkspacePane {
   private directoryChanged(): void {
     const moved = this.lastPath !== this.folder.path;
     this.lastPath = this.folder.path;
-    this.crumbs = breadcrumbs(this.folder.path);
+    if (moved) this.updatePath();
     this.filter(moved);
-    if (moved) this.pathScroll.scrollEdge(Edge.End);
+  }
+
+  private updatePath(): void {
+    this.crumbs = pathBar(this.folder.path, this.wide);
+    this.pathScroll.scrollEdge(Edge.End);
   }
 
   private queryChanged(): void {
@@ -158,49 +161,29 @@ export struct WorkspacePane {
 
   @Builder
   place(item: Place) {
-    Button({ type: ButtonType.Capsule }) {
-      Row({ space: 4 }) {
-        if (this.wide || !this.compact) {
-          SymbolGlyph(item.path === HOME ? $r('sys.symbol.house') :
-            (item.path === '/' ? $r('sys.symbol.rectangle_stack') :
-            (item.path === WORKSPACE ? $r('sys.symbol.folder_badge_star') : $r('sys.symbol.doc_text'))))
-            .fontSize(16).fontColor([this.folder.path === item.path ? this.p.accent : this.p.secondary])
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        SymbolGlyph(item.path === HOME ? $r('sys.symbol.house') :
+          (item.path === '/' ? $r('sys.symbol.rectangle_stack') :
+          (item.path === WORKSPACE ? $r('sys.symbol.folder_badge_star') : $r('sys.symbol.doc_text'))))
+          .fontSize(19).fontColor([this.p.accent])
+        Text(item.title).fontSize(15).layoutWeight(1).maxLines(1)
+          .fontColor(this.folder.path === item.path ? this.p.accent : this.p.foreground)
+        if (this.folder.path === item.path) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(15).fontColor([this.p.accent])
         }
-        Text(item.title).fontSize(14).maxLines(1).fontWeight(FontWeight.Medium)
-          .fontColor(this.folder.path === item.path ? this.p.accent : this.p.secondary)
-        if (this.wide) { Blank() }
-      }
-    }.height(this.wide ? 46 : 36).width(this.wide ? '100%' : undefined)
-      .padding({ left: this.wide ? 14 : 8, right: this.wide ? 14 : 8 }).accessibilitySelected(this.folder.path === item.path)
+      }.width('100%')
+    }.height(46).width('100%').borderRadius(14).padding({ left: 12, right: 12 })
+      .accessibilitySelected(this.folder.path === item.path)
       .backgroundColor(this.folder.path === item.path ? this.p.selected : this.p.surface)
-      .enabled(!this.busy).onClick(() => this.go(item.path))
+      .enabled(!this.busy).onClick(() => {
+        this.details = false;
+        this.go(item.path);
+      })
   }
 
   @Builder
   fileTools() {
-    Row({ space: 4 }) {
-      Text('文件').fontSize(26).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
-      Blank()
-      this.tool($r('sys.symbol.arrow_clockwise'), '刷新目录', () => this.go(this.folder.path))
-      if (this.folder.hidden) {
-        this.tool($r('sys.symbol.eye_slash'), '隐藏点文件', () => this.browse(this.folder.path, false))
-      } else {
-        this.tool($r('sys.symbol.eye'), '显示隐藏项目', () => this.browse(this.folder.path, true))
-      }
-      Button('导入').height(36).padding({ left: 16, right: 16 }).margin({ left: 4 })
-        .fontWeight(FontWeight.Medium).fontSize(15).fontColor(this.p.onAccent).backgroundColor(this.p.accent)
-        .enabled(!this.busy && this.folder.writable).accessibilityText('从手机导入到当前目录')
-        .onClick(() => this.transfer(''))
-    }.width('100%').height(58)
-    if (!this.wide) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(PLACES, (item: Place) => { this.place(item) }, (item: Place) => item.path)
-        }
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').height(44)
-        .align(Alignment.Center)
-        .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.compact = Number(next.width) < 328; })
-    }
     Row() {
       this.tool($r('sys.symbol.arrow_up'), '上一级目录', () => this.go(parentPath(this.folder.path)), true)
       Scroll(this.pathScroll) {
@@ -209,25 +192,52 @@ export struct WorkspacePane {
             if (index > 0) {
               SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([this.p.muted])
             }
-            Button(item.title, { type: ButtonType.Normal }).fontSize(14).height(40)
-              .constraintSize({ maxWidth: 200 }).padding({ left: 9, right: 9 })
+            Button(item.title, { type: ButtonType.Normal }).fontSize(16).height(44)
+              .fontWeight(this.folder.path === item.path ? FontWeight.Bold : FontWeight.Medium)
+              .constraintSize({ maxWidth: 200 }).padding({ left: 7, right: 7 })
               .fontColor(this.folder.path === item.path ? this.p.foreground : this.p.accent)
-              .backgroundColor(Color.Transparent).accessibilityText(item.path)
-              .onClick(() => this.go(item.path))
+              .backgroundColor(Color.Transparent).accessibilityText(this.folder.path === item.path ?
+                '查看完整路径，' + item.path : item.path)
+              .onClick(() => {
+                if (this.folder.path === item.path) this.inspect('');
+                else this.go(item.path);
+              })
           }, (item: Place) => item.path)
         }.onSizeChange(() => this.pathScroll.scrollEdge(Edge.End))
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).align(Alignment.Start)
         .fadingEdge(true, { fadingEdgeLength: LengthMetrics.vp(16) })
         .onSizeChange(() => this.pathScroll.scrollEdge(Edge.End))
-      Button('前往').height(40).padding({ left: 10, right: 6 }).fontSize(14).fontColor(this.p.accent)
-        .backgroundColor(Color.Transparent).accessibilityText('查看或输入路径')
+      Button('前往').height(40).padding({ left: 8, right: 10 }).fontSize(15).fontColor(this.p.accent)
+        .backgroundColor(Color.Transparent).accessibilityText('常用位置和路径输入')
         .enabled(!this.busy).onClick(() => this.inspect(''))
+      if (this.folder.writable || (!this.count && (this.busy || !!this.hint))) {
+        Button('导入').height(34).padding({ left: 13, right: 13 }).fontSize(14)
+          .fontColor(this.p.onAccent).backgroundColor(this.p.accent)
+          .enabled(!this.busy && this.folder.writable).accessibilityText('从手机导入到当前目录')
+          .onClick(() => this.transfer(''))
+      } else {
+        Row({ space: 4 }) {
+          SymbolGlyph($r('sys.symbol.lock')).fontSize(13).fontColor([this.p.muted])
+          Text('只读').fontSize(13).fontColor(this.p.muted)
+        }.width(54).justifyContent(FlexAlign.Center)
+      }
     }.height(46).width('100%')
-    Row({ space: 4 }) {
-      Search({ value: this.query, placeholder: '搜索当前目录' }).height(40).borderRadius(20).layoutWeight(1)
+    Row() {
+      Search({ value: this.query, placeholder: '搜索' }).height(36).borderRadius(18).layoutWeight(1)
+        .accessibilityText('搜索当前目录')
         .searchIcon({ color: this.p.muted, size: 18 })
         .fontColor(this.p.foreground).placeholderColor(this.p.muted).backgroundColor(this.p.surface)
         .onChange((value: string) => { this.query = value; })
+      if (this.busy) {
+        LoadingProgress().width(40).height(40).padding(10).color(this.p.accent).accessibilityText(this.operation)
+      } else {
+        this.tool($r('sys.symbol.arrow_clockwise'), '刷新目录', () => this.go(this.folder.path))
+      }
+      if (this.folder.hidden) {
+        this.tool($r('sys.symbol.eye_slash'), '隐藏点文件', () => this.browse(this.folder.path, false))
+      } else {
+        this.tool($r('sys.symbol.eye'), '显示隐藏项目', () => this.browse(this.folder.path, true))
+      }
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.sort')).fontSize(20).fontColor([this.p.secondary])
       }.height(40).width(40).padding(0).backgroundColor(Color.Transparent).accessibilityText('排序，' + this.order)
@@ -241,10 +251,7 @@ export struct WorkspacePane {
       } else {
         this.tool($r('sys.symbol.square_grid_2x2'), '切换到网格', () => { this.grid = true; })
       }
-    }.width('100%').height(44)
-    Text(this.count + ' 项' + (this.folder.hidden ? ' · 含隐藏项目' : '') +
-      (!this.folder.writable && !this.hint && !this.busy ? ' · 只读' : ''))
-      .fontSize(12).fontColor(this.p.muted).width('100%').height(30).padding({ left: 6 })
+    }.width('100%').height(44).margin({ bottom: 5 })
   }
 
   @Builder
@@ -261,19 +268,17 @@ export struct WorkspacePane {
   fileRow(item: FileEntry) {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 14 }) {
-          this.glyph(item, 30)
-          Column({ space: 2 }) {
-            Text(item.name).fontSize(16).fontColor(this.p.foreground).width('100%').maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (item.kind !== 'folder') {
-              Text(entryType(item)).fontSize(12).fontColor(this.p.muted).width('100%')
-            }
-          }.layoutWeight(1)
+        Row({ space: 11 }) {
+          this.glyph(item, 25)
+          Text(item.name).fontSize(15).fontColor(this.p.foreground).layoutWeight(1).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (item.kind === 'link' || item.kind === 'special') {
+            Text(entryType(item)).fontSize(12).fontColor(this.p.muted)
+          }
           if (item.kind === 'folder') {
             SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).margin({ right: 13 })
           }
-        }.width('100%').constraintSize({ minHeight: 58 }).padding({ top: 10, bottom: 10, left: 16 })
+        }.width('100%').constraintSize({ minHeight: 44 }).padding({ top: 6, bottom: 6, left: 12 })
       }.layoutWeight(1).padding(0).backgroundColor(Color.Transparent)
         .onClick(() => this.open(item)).accessibilityText(entryType(item) + '，' + item.name)
       if (item.kind === 'file') {
@@ -294,9 +299,6 @@ export struct WorkspacePane {
           if (this.query) {
             Button('清除搜索').fontSize(14).backgroundColor(this.p.surface).fontColor(this.p.accent)
               .onClick(() => { this.query = ''; })
-          } else if (this.folder.writable) {
-            Button('从手机导入').fontSize(14).backgroundColor(this.p.surface).fontColor(this.p.accent)
-              .onClick(() => this.transfer(''))
           }
         }
       }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding({ bottom: this.inset })
@@ -305,60 +307,69 @@ export struct WorkspacePane {
         LazyForEach(this.rows, (item: FileEntry) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
-              Column({ space: 10 }) {
-                this.glyph(item, 38)
-                Text(item.name).fontSize(13).lineHeight(18).height(36).maxLines(2).width('100%').textAlign(TextAlign.Center)
+              Column({ space: 4 }) {
+                this.glyph(item, 32)
+                Text(item.name).minFontSize(11).maxFontSize(13).height(20).maxLines(1).width('100%')
+                  .ellipsisMode(EllipsisMode.CENTER).textAlign(TextAlign.Center)
                   .fontColor(this.p.foreground).textOverflow({ overflow: TextOverflow.Ellipsis })
               }.width('100%').padding({ left: 6, right: 6 })
-            }.width('100%').height(110).padding(0).borderRadius(18).backgroundColor(this.p.surface)
-              .enabled(!this.busy).onClick(() => this.open(item))
-          }.height(110)
+            }.width('100%').height(84).padding(0).borderRadius(14).backgroundColor(this.p.surface)
+              .enabled(!this.busy).accessibilityText(entryType(item) + '，' + item.name)
+              .onClick(() => this.open(item))
+          }.height(84)
         }, (item: FileEntry) => item.kind + ':' + item.name)
       }.layoutWeight(1).width('100%').columnsTemplate('1fr '.repeat(this.columns).trim())
-        .columnsGap(8).rowsGap(8).contentEndOffset(this.inset)
+        .columnsGap(5).rowsGap(5).contentEndOffset(this.inset)
     } else {
       List({ scroller: this.list }) {
         LazyForEach(this.rows, (item: FileEntry) => {
           ListItem() { this.fileRow(item) }
         }, (item: FileEntry) => item.kind + ':' + item.name)
-      }.layoutWeight(1).width('100%').divider({ strokeWidth: 0.5, color: this.p.border, startMargin: 60, endMargin: 16 })
-        .contentEndOffset(this.inset).borderRadius(20).clip(true)
+      }.layoutWeight(1).width('100%').divider({ strokeWidth: 0.5, color: this.p.border, startMargin: 48, endMargin: 12 })
+        .contentEndOffset(this.inset).borderRadius(16).clip(true)
     }
   }
 
   @Builder
+  locations() {
+    Scroll() {
+      Column({ space: 4 }) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.pathInput, placeholder: 'Linux 绝对路径' }).layoutWeight(1)
+            .fontColor(this.p.foreground).backgroundColor(this.p.dark ? this.p.raised : this.p.background)
+            .caretColor(this.p.accent).enterKeyType(EnterKeyType.Go).selectAll(true)
+            .cancelButton({ style: CancelButtonStyle.INPUT })
+            .onChange((value: string) => { this.pathInput = value; })
+            .onSubmit(() => this.jump())
+          Button('前往').fontSize(15).fontColor(this.p.onAccent).backgroundColor(this.p.accent)
+            .enabled(this.pathInput.startsWith('/')).onClick(() => this.jump())
+        }.width('100%').margin({ bottom: 6 })
+        ForEach(PLACES, (item: Place) => { this.place(item) }, (item: Place) => item.path)
+      }.width('100%').padding({ left: 14, right: 14, top: 16, bottom: 12 })
+    }.width('100%').height('100%').align(Alignment.Top)
+  }
+
+  @Builder
   inspector() {
-    Column({ space: 12 }) {
+    Column({ space: 8 }) {
       Row({ space: 10 }) {
-        SymbolGlyph(this.selected ? this.icon(this.selected) : $r('sys.symbol.folder')).fontSize(23).fontColor([this.p.accent])
-        Text(this.selected || '目录位置').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+        SymbolGlyph(this.icon(this.selected)).fontSize(21).fontColor([this.p.accent])
+        Text(this.selected).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.p.foreground)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+          .copyOption(CopyOptions.LocalDevice)
         Button('完成').backgroundColor(Color.Transparent).fontColor(this.p.accent).fontSize(14).padding(8)
           .onClick(() => { this.details = false; })
       }.width('100%')
-      Divider().color(this.p.border)
       Scroll() {
-        Column({ space: 12 }) {
-          if (this.selected) {
-            Text(childPath(this.folder.path, this.selected)).fontSize(13).fontColor(this.p.muted)
-              .width('100%').copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
-          }
-          if (!this.selected) {
-            TextInput({ text: this.pathInput, placeholder: '输入 Linux 绝对路径' })
-              .fontColor(this.p.foreground).backgroundColor(this.p.dark ? this.p.raised : this.p.background)
-              .caretColor(this.p.accent).enterKeyType(EnterKeyType.Go)
-              .onChange((value: string) => { this.pathInput = value; })
-              .onSubmit(() => this.jump())
-            Button('前往目录').width('100%').fontColor(this.p.onAccent).backgroundColor(this.p.accent)
-              .enabled(this.pathInput.startsWith('/')).onClick(() => this.jump())
-            Text('按 Linux 用户 dsh 的权限访问，不跟随符号链接。单个文件最大 32 MiB，导入不会覆盖同名文件。')
-              .fontSize(14).lineHeight(22).fontColor(this.p.secondary)
-          } else if (this.error) {
+        Column({ space: 8 }) {
+          Text(this.folder.path).fontSize(13).fontColor(this.p.muted)
+            .width('100%').copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_ALL)
+          if (this.error) {
             Text(this.error).fontSize(14).fontColor(this.p.warning)
           } else if (!this.content) {
             LoadingProgress().width(22).height(22).color(this.p.accent)
           } else {
-            Text(fileType(this.selected) + ' · ' + fileSize(this.content.size) +
+            Text(fileSize(this.content.size) +
               (this.content.truncated && !this.content.binary ? ' · 仅预览前 12 KiB' : ''))
               .fontSize(13).fontColor(this.p.accent)
             if (this.content.binary || !this.content.size) {
@@ -371,7 +382,7 @@ export struct WorkspacePane {
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).width('100%').align(Alignment.TopStart)
-      if (this.selected) {
+      if (!this.error) {
         Button('导出到手机', { type: ButtonType.Normal }).width('100%').height(46).borderRadius(12)
           .fontColor(this.p.onAccent).backgroundColor(this.p.accent).enabled(!this.busy)
           .onClick(() => { this.details = false; this.transfer(this.selected); })
@@ -392,38 +403,42 @@ export struct WorkspacePane {
       if (this.hint) {
         Text(this.hint).width('100%').fontSize(13).fontColor(this.p.warning).margin({ bottom: 8 })
       }
-      if (this.busy && this.operation) {
+      if (this.busy && this.progress >= 0) {
         Row({ space: 8 }) {
-          LoadingProgress().width(16).height(16).color(this.p.accent)
           Text(this.operation).layoutWeight(1).fontSize(13).fontColor(this.p.secondary)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.progress >= 0) { Text(this.progress + '%').fontSize(13).fontColor(this.p.accent) }
-        }.height(32).width('100%')
-        if (this.progress >= 0) {
-          Progress({ value: this.progress, total: 100 }).width('100%').color(this.p.accent)
-        }
+          Text(this.progress + '%').fontSize(13).fontColor(this.p.accent)
+        }.height(26).width('100%')
+        Progress({ value: this.progress, total: 100 }).width('100%').color(this.p.accent)
       }
       this.browser()
-    }.layoutWeight(1).height('100%').padding({ left: 16, right: 16 })
+    }.layoutWeight(1).height('100%').padding({ left: 10, right: 10 })
       .onSizeChange((_old: SizeOptions, next: SizeOptions) => {
-        this.columns = Math.max(3, Math.floor((Number(next.width) - 24) / 112));
+        this.columns = gridColumns(Number(next.width));
       })
+  }
+
+  @Builder
+  sheet() {
+    if (this.selected) {
+      this.inspector()
+    } else {
+      this.locations()
+    }
   }
 
   build() {
     Row() {
       if (this.wide) {
         Column({ space: 8 }) {
-          Text('位置').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
-            .width('100%').padding({ left: 12, top: 16, bottom: 8 })
           ForEach(PLACES, (item: Place) => { this.place(item) }, (item: Place) => item.path)
-        }.width(164).height('100%').padding({ left: 12, right: 8 }).backgroundColor(this.p.surface)
+        }.width(142).height('100%').padding({ left: 6, right: 6, top: 8 }).backgroundColor(this.p.surface)
       }
       this.directory()
     }.width('100%').height('100%')
       .backgroundColor(this.p.background)
-      .bindSheet($$this.details, this.inspector(), {
-        height: this.selected ? '82%' : '65%', preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
+      .bindSheet($$this.details, this.sheet(), {
+        height: this.selected ? '88%' : 312, preferType: this.wide ? SheetType.SIDE : SheetType.BOTTOM,
         width: this.wide ? 440 : '100%', backgroundColor: this.p.surface, showClose: false, dragBar: !this.wide
       })
   }

@@ -16,7 +16,7 @@ import { WorkspacePane } from '../components/WorkspacePane';
 import { FilePreview, Folder, emptyFolder } from '../runtime/FileView';
 import { Workspace } from '../runtime/Workspace';
 import { SettingsPanel } from '../components/SettingsPanel';
-import { CompactNavigation, DESTINATIONS, FLOATING_TABS, NavigationBar } from '../components/NavigationBar';
+import { CompactNavigation, DESTINATIONS, FLOATING_TABS, NavigationBar, TAB_HEIGHT, TAB_INSET } from '../components/NavigationBar';
 import { TerminalPane } from '../components/TerminalPane';
 import { savePrivacyConsent } from '../privacy/PrivacyPolicy';
 
@@ -622,7 +622,7 @@ struct Index {
   }
 
   private bottomInset(): number {
-    return this.keyboard ? 0 : 80;
+    return this.keyboard ? 0 : TAB_INSET;
   }
 
   private tabStyle(index: number): BottomTabBarStyle {
@@ -669,7 +669,7 @@ struct Index {
       }.tabBar(this.tabStyle(3))
     }.width('100%').height('100%').backgroundColor(this.p.background)
       .scrollable(false).animationDuration(0).attributeModifier(this.keyboard ? this.hiddenBar : this.bar)
-      .barHeight(this.keyboard || !FLOATING_TABS ? 0 : 56, true)
+      .barHeight(this.keyboard || !FLOATING_TABS ? 0 : TAB_HEIGHT, true)
       .onChange((index: number) => { this.tab = index; })
       .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.wide = Number(next.width) >= 600; })
   }

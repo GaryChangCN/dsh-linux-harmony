@@ -2,7 +2,7 @@
 import { startupSteps, startupStep } from '../entry/src/main/ets/runtime/Startup.ts'
 import assert from 'node:assert/strict'
 import { splitTerminalLine, terminalInk } from '../entry/src/main/ets/input/TerminalLine.ts'
-import { visibleFiles, describePreview, fileType, fileSize, breadcrumbs, childPath, parentPath, entryType, HOME, WORKSPACE } from '../entry/src/main/ets/runtime/FileView.ts'
+import { visibleFiles, describePreview, fileType, fileSize, breadcrumbs, pathBar, gridColumns, childPath, parentPath, entryType, HOME, WORKSPACE } from '../entry/src/main/ets/runtime/FileView.ts'
 
 const plain = { text: 'hello', foreground: -1, background: -1, bold: false }
 const color = { text: 'world\nready\nuser', foreground: 0xabcdef, background: 0x123456, bold: true }
@@ -66,3 +66,12 @@ for (const restart of [false, true]) {
   assert.equal(startupStep('failed', restart), -1)
   assert.equal(startupStep('stopping', restart), -1)
 }
+
+assert.deepEqual(pathBar('/', false), [{ title: '/', path: '/' }])
+assert.deepEqual(pathBar(WORKSPACE, false), [{ title: '工作区', path: WORKSPACE }])
+assert.deepEqual(pathBar(WORKSPACE + '/src', false).map(item => item.path), [WORKSPACE, WORKSPACE + '/src'])
+assert.deepEqual(pathBar(HOME + '/src', false), [{ title: '~', path: HOME }, { title: 'src', path: HOME + '/src' }])
+assert.deepEqual(pathBar(WORKSPACE + '-copy', false).at(-1).title, 'default-workspace-copy')
+assert.deepEqual(pathBar('/home/dsh-other/src', false), breadcrumbs('/home/dsh-other/src'))
+assert.deepEqual(pathBar(WORKSPACE, true), breadcrumbs(WORKSPACE))
+assert.deepEqual([320, 358, 359, 366, 600].map(gridColumns), [3, 3, 4, 4, 6])

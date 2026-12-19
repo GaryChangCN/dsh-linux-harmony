@@ -96,7 +96,7 @@ export struct SettingsPanel {
           }
         }.layoutWeight(1)
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([this.p.muted]).accessibilityLevel('no')
-      }.width('100%').padding({ left: 16, right: 16, top: 13, bottom: 13 })
+      }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
     }.width('100%').padding(0).borderRadius(12).backgroundColor(this.p.raised)
       .onClick(() => {
         if (path) this.showLicense(label, path);
@@ -123,19 +123,20 @@ export struct SettingsPanel {
   }
 
   @Builder
-  preference(label: string, icon: Resource, color: string, value: () => string = () => '') {
+  preference(label: string, icon: Resource, color: string, value: () => string = () => '', service: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 9 }) {
         Stack() {
           SymbolGlyph(icon).fontSize(19).fontColor([Color.White])
-        }.width(32).height(32).backgroundColor(color).borderRadius(16).accessibilityLevel('no')
+        }.width(32).height(32).backgroundColor(service && this.healthy ? '#14996D' : color).borderRadius(16).accessibilityLevel('no')
         Text(label).fontSize(16).fontColor(this.p.foreground).layoutWeight(1).minFontSize(14).maxFontSize(16).maxLines(1)
         if (value()) {
-          Text(value()).fontSize(13).fontColor(this.p.muted).maxLines(1).constraintSize({ maxWidth: '40%' })
+          Text(value()).fontSize(13).fontColor(this.p.muted).maxLines(service ? 2 : 1)
+            .constraintSize({ maxWidth: service ? '47%' : '40%' })
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
-      }.width('100%').padding({ left: 16, right: 16, top: 13, bottom: 13 })
+      }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
     }.width('100%').padding(0).borderRadius(0).backgroundColor(this.p.surface).onClick(() => this.open(label))
   }
 
@@ -145,39 +146,58 @@ export struct SettingsPanel {
   }
 
   @Builder
+  usage(name: string, used: () => number, total: () => number) {
+    Column({ space: 6 }) {
+      Row() {
+        Text(name).fontColor(this.p.secondary).fontSize(13)
+        Blank()
+        Text(total() > 0 ? Math.round(100 * used() / total()) + '%' : '—')
+          .fontSize(13).fontColor(this.p.foreground)
+      }.width('100%')
+      Progress({ value: used(), total: Math.max(1, total()) }).width('100%')
+        .color(this.p.accent).backgroundColor(this.p.border)
+    }.layoutWeight(1)
+  }
+
+  @Builder
   overview() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 14 }) {
-        Stack() {
-          SymbolGlyph($r('sys.symbol.square_stack_3d_fill')).fontSize(29).fontColor([this.p.accent])
-        }.width(52).height(52).borderRadius(26).backgroundColor(this.p.selected).accessibilityLevel('no')
-        Column({ space: 6 }) {
-          Text('DSH 服务').fontSize(19).fontWeight(FontWeight.Medium).fontColor(this.p.foreground)
-          Row({ space: 6 }) {
-            Rect().width(8).height(8).radius(4).fill(this.healthy ? '#27B573' : this.p.muted)
-            Text(this.status).fontSize(14).fontColor(this.p.secondary).maxLines(2).layoutWeight(1)
-          }.width('100%')
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
-      }.width('100%').padding({ left: 16, right: 16, top: 18, bottom: 18 })
-    }.width('100%').padding(0).borderRadius(22).backgroundColor(this.p.surface).onClick(() => this.open('DSH 服务'))
     Column() {
-      this.preference('外观设置', $r('sys.symbol.paintpalette_fill'), '#E85771',
+      this.preference('DSH 服务', $r('sys.symbol.square_stack_3d_fill'), '#5B79A1',
+        () => this.status, true)
+      this.separator()
+      this.preference('后台与休眠', $r('sys.symbol.moon_fill'), '#7562DB')
+    }.width('100%').backgroundColor(this.p.surface).borderRadius(18).clip(true)
+    Column() {
+      this.preference('外观', $r('sys.symbol.paintpalette_fill'), '#E85771',
         () => this.mode === 'system' ? '跟随系统' : (this.mode === 'dark' ? '深色' : '浅色'))
       this.separator()
-      this.preference('终端', $r('sys.symbol.code'), '#475565', () => this.terminalSize + ' fp')
-    }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
+      Row({ space: 6 }) {
+        Text('终端字号').fontSize(15).fontColor(this.p.foreground).layoutWeight(1)
+        ForEach([12, 14, 16, 18], (size: number) => {
+          Button(size.toString()).width(40).height(40).padding(0).fontSize(size)
+            .backgroundColor(this.terminalSize === size ? this.p.selected : Color.Transparent)
+            .fontColor(this.terminalSize === size ? this.p.selectedText : this.p.secondary)
+            .accessibilityText('终端字号 ' + size).accessibilitySelected(this.terminalSize === size)
+            .onClick(() => { this.terminalSize = size; })
+        })
+      }.width('100%').padding({ left: 16, right: 12, top: 6, bottom: 6 })
+    }.width('100%').backgroundColor(this.p.surface).borderRadius(18).clip(true)
     Column() {
-      this.preference('后台与休眠', $r('sys.symbol.moon_fill'), '#7562DB')
+      this.preference('性能与资源', $r('sys.symbol.gearshape_fill'), '#2876EF',
+        () => this.info && this.online ? this.info.cpus + ' 核' : '')
+      if (this.online && this.info) {
+        Row({ space: 18 }) {
+          this.usage('内存', () => this.info!.memoryUsedBytes, () => this.info!.memoryBytes)
+          this.usage('磁盘', () => this.info!.usedBytes, () => this.info!.totalBytes)
+        }.width('100%').padding({ left: 16, right: 16, bottom: 14 })
+          .onClick(() => this.open('性能与资源'))
+      }
       this.separator()
-      this.preference('性能与资源', $r('sys.symbol.square_stack_3d_fill'), '#14996D',
-        () => this.info && this.online ? this.info.cpus + ' 核 · ' + (this.info.memoryBytes / 1073741824).toFixed(1) + ' GiB' : '')
-      this.separator()
-      this.preference('启动耗时', $r('sys.symbol.timer'), '#ED821D', () => this.totalMs ? this.totalMs + ' ms' : '')
-    }.width('100%').backgroundColor(this.p.surface).borderRadius(22).clip(true)
+      this.preference('启动耗时', $r('sys.symbol.timer'), '#ED821D', () => this.totalMs ? (this.totalMs / 1000).toFixed(1) + ' 秒' : '')
+    }.width('100%').backgroundColor(this.p.surface).borderRadius(18).clip(true)
     Column() {
       this.preference('关于 DSH Linux', $r('sys.symbol.info_circle'), '#2876EF', () => this.version)
-    }.width('100%').borderRadius(22).clip(true)
+    }.width('100%').borderRadius(18).clip(true)
   }
 
   @Builder
@@ -226,7 +246,7 @@ export struct SettingsPanel {
 
   @Builder
   details() {
-    if (this.current() === '外观设置') {
+    if (this.current() === '外观') {
       AppearanceSettings()
     } else if (this.current() === '性能与资源') {
       this.resources()
@@ -256,35 +276,15 @@ export struct SettingsPanel {
       this.note('在对话页的官方设置中管理模型、密钥和工具权限。')
     } else if (this.current() === '后台与休眠') {
       this.note(this.notice)
-      this.section('休眠 Linux')
       this.note('暂停对话与终端任务并返回桌面。重新打开时会尝试从内存恢复，系统回收进程后需要冷启动。')
       this.action('休眠 Linux', this.sleep, () => this.canSleep)
       if (!this.canSleep) { this.note('请等待服务和页面可用，并完成文件传输。') }
       if (this.resumeNote) { this.note(this.resumeNote) }
-    } else if (this.current() === '终端') {
-      this.section('终端字号')
-      Text('dsh@alpine:~ $ ls\nDocuments  Downloads')
-        .fontFamily('monospace').fontSize(this.terminalSize).lineHeight(this.terminalSize * 1.5)
-        .fontColor(this.p.foreground).width('100%').padding(16).borderRadius(18).backgroundColor(this.p.canvas)
-      Row({ space: 8 }) {
-        ForEach([12, 14, 16, 18], (size: number) => {
-          Button(size + ' fp').height(42).layoutWeight(1).fontSize(14)
-            .backgroundColor(this.terminalSize === size ? this.p.selected : this.p.raised)
-            .fontColor(this.terminalSize === size ? this.p.selectedText : this.p.secondary)
-            .accessibilitySelected(this.terminalSize === size).onClick(() => { this.terminalSize = size; })
-        })
-      }.width('100%')
-      this.section('会话')
-      this.note('在终端左上角打开会话列表。最多同时运行 8 个终端，点会话右侧的更多按钮可重命名或关闭。')
-      this.section('输入')
-      this.note('轻点终端输入命令，按回车执行。Tab 补全，↑ ↓ 查找历史命令，Ctrl+C 中断当前任务。点 Ctrl 可选择更多组合键。')
-      this.section('历史输出')
-      this.note('查看较早输出时会暂停跟随。长按选取文字，点「到底」回到最新输出。')
     } else if (this.current() === '关于 DSH Linux') {
       this.item('DSH Linux', () => this.version)
       this.note('基于 HarmoSail 和 DeepSeek Harness 的第三方客户端。')
-      this.row('隐私说明', '查看说明或撤回同意')
-      this.row('开源许可', '应用与运行库')
+      this.row('隐私说明', '可撤回同意')
+      this.row('开源许可', '')
     } else if (this.current() === '隐私说明') {
       PrivacyContent()
       this.action('撤回同意并退出', () => {
@@ -307,29 +307,29 @@ export struct SettingsPanel {
 
   build() {
     Column() {
-      Row({ space: 10 }) {
-        if (this.trail.length > 1) {
-          Button({ type: ButtonType.Normal }) {
+      if (this.trail.length > 1) {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.p.secondary])
-          }.width(40).height(40).padding(0).borderRadius(20).backgroundColor(this.p.raised)
+          }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText('返回上一级').onClick(() => { this.trail.pop(); })
-        }
-        Text(this.current()).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .fontSize(this.trail.length === 1 ? 26 : 20).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
-        if (this.current() === '性能与资源' && this.online) {
-          Button('刷新').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.p.accent).onClick(this.refresh)
-        }
-      }.width('100%').height(58).padding({ left: 16, right: 12 })
+          Text(this.current()).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+          if (this.current() === '性能与资源' && this.online) {
+            Button('刷新').fontSize(14).backgroundColor(Color.Transparent).fontColor(this.p.accent).onClick(this.refresh)
+          }
+        }.width('100%').height(48).padding({ left: 6, right: 10 })
+      }
       if (this.trail.length === 1) {
         Scroll(this.home) {
-          Column({ space: 16 }) { this.overview() }
-            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 6, bottom: this.inset + 16 })
+          Column({ space: 12 }) { this.overview() }
+            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 12, bottom: this.inset + 8 })
         }.layoutWeight(1).width('100%').align(Alignment.TopStart)
           .onAppear(() => this.home.scrollTo({ xOffset: 0, yOffset: this.homeY, animation: false }))
       } else {
         Scroll(this.detail) {
           Column({ space: 12 }) { this.details() }
-            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 14, bottom: this.inset + 16 })
+            .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 14, right: 14, top: 6, bottom: this.inset + 8 })
         }.layoutWeight(1).width('100%').align(Alignment.TopStart)
       }
     }.width('100%').height('100%')
