@@ -183,6 +183,13 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
                         record['cold_verified'] = True
                         return token
                     record['status'] = checkpoint_status('status', sample == 'prepare')
+                    if sample == 'resume3':
+                        # Restart in the same kernel, while the restored
+                        # listener and relay still own the profile.
+                        if web(restart=True) == token:
+                            raise RuntimeError('Manual restart reused the launch token')
+                        command(f'test "$(cat {fixture})" = preserved')
+                        record['restart_verified'] = True
                     return token
                 record['status'] = checkpoint_status('status', sample == 'prepare')
                 command('test ! -e /run/checkpoint-next')

@@ -72,12 +72,12 @@ def relay(until):
     return 1
 
 
-def cold_start(command, probe, output):
+def cold_start(command, probe, output, *, pass_fds=()):
     # Run the stock unprivileged Web command against the same persistent
     # home. No checkpoint preload and no copies of credentials or profiles.
     import subprocess
     env = dict(os.environ, DSH_TELEMETRY_DISABLED='1', DSH_HOME=os.path.join(os.environ['HOME'], '.dsh'))
-    with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with subprocess.Popen(command, env=env, pass_fds=pass_fds, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         try:
             while line := child.stdout.readline(2048):
@@ -115,13 +115,32 @@ def can_start_cold(records):
     # kernel. Wait for the former server to release its profile and port.
     if not verified(records):
         return False
-    with open('/run/checkpoint-pid') as stream:
-        pid = int(stream.read())
-    for _ in range(100):
-        if not os.path.exists('/proc/' + str(pid)):
-            return True
-        time.sleep(.05)
-    return False
+    from boot import wait_stopped
+    try:
+        with open('/run/checkpoint-pid') as stream:
+            return wait_stopped(int(stream.read()))
+    except (OSError, ValueError):
+        return False
+
+
+def exclusive_start(patch, probe, output):
+    # Keep the lock in the CLI as well. On restart the relay can exit on
+    # SIGTERM while its cold child is still flushing the persistent home.
+    import fcntl
+    with open(patch, 'rb') as guard:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return 1
+                time.sleep(.05)
+        return cold_start(['/usr/local/bin/dsh', 'web', '--patch', patch,
+                           '--no-open', '--host', '10.0.2.15', '--port', '8080',
+                           '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'],
+                          probe, output, pass_fds=(guard.fileno(),))
 
 
 def main():
@@ -142,14 +161,11 @@ def main():
             time.sleep(.05)
         if verified(state()):
             return 1
+    sys.path.insert(0, directory)
     if not can_start_cold(state()):
         return 1
-    sys.path.insert(0, directory)
     from boot import probe
-    return cold_start(['/usr/local/bin/dsh', 'web', '--patch', '/run/checkpoint-workspace.yml',
-                       '--no-open', '--host', '10.0.2.15', '--port', '8080',
-                       '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080'],
-                      probe, sys.stdout.buffer)
+    return exclusive_start('/run/checkpoint-workspace.yml', probe, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

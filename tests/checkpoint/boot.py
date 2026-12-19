@@ -440,6 +440,23 @@ def web_experiment():
     return (image.exists() or prepare(command, home, image)) and restore(image, home)
 
 
+def wait_stopped(pid):
+    # The official CLI itself allows 5 s for disposal. Its timer and the
+    # close notification can both be delayed under guest scheduling.
+    if pid < 2:
+        return False
+    deadline = time.monotonic() + 15
+    proc = Path('/proc') / str(pid)
+    while True:
+        try:
+            proc.stat()
+        except FileNotFoundError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.05)
+
+
 def stop_restored():
     # Never signal a PID supplied by the terminal user. CRIU writes its
     # pidfile in the root-owned tmpfs. Check the exact restored process
@@ -461,11 +478,7 @@ def stop_restored():
         os.kill(pid, signal.SIGTERM)
     except (FileNotFoundError, ProcessLookupError):
         return True
-    for _ in range(100):
-        if not proc.exists():
-            return True
-        time.sleep(.05)
-    return False
+    return wait_stopped(pid)
 
 
 def allow_cold():

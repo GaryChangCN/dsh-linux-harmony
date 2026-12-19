@@ -71,6 +71,29 @@ class Beta(unittest.TestCase):
             self.assertFalse(self.boot.allow_cold())
             kill.assert_not_called()
 
+    def test_graceful_exit_can_outlast_cli_five_second_timer(self):
+        with patch.object(Path, 'stat') as stat, patch.object(self.boot, 'time') as clock:
+            clock.monotonic.side_effect = [0, 5.1, 6]
+            stat.side_effect = [object(), object(), FileNotFoundError()]
+            self.assertTrue(self.boot.wait_stopped(123))
+            clock.monotonic.side_effect = [0, 15]
+            stat.side_effect = [object()]
+            self.assertFalse(self.boot.wait_stopped(123))
+            self.assertFalse(self.boot.wait_stopped(1))
+
+    def test_cold_restart_waits_for_exclusive_profile(self):
+        import fcntl
+        file = self.root/'patch'
+        file.touch()
+        with patch.object(self.bridge, 'cold_start', return_value=0) as start:
+            with file.open('rb') as holder, patch.object(self.bridge, 'time') as clock:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                clock.monotonic.side_effect = [0, 15]
+                self.assertEqual(self.bridge.exclusive_start(file, None, None), 1)
+                start.assert_not_called()
+            self.assertEqual(self.bridge.exclusive_start(file, None, None), 0)
+            self.assertEqual(len(start.call_args.kwargs['pass_fds']), 1)
+
     def test_expired_attempt_cannot_bypass_cold_gate(self):
         for records in ([], ['cold'], ['cold', 'done', 'failure'], ['proof 1', 'done'],
                         ['restore 0', 'http 401', 'done']):
