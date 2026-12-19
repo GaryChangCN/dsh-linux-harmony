@@ -60,3 +60,17 @@ cat ".work/cloud/$RUN/timings/payload/timings.json"
 ```
 
 完整构建的计时数据也通过 `timings` 独立加密交付。若集成测试中途失败，已记录的阶段仍可读取。不同测试组的口径见[验收步骤](verification.md)。
+
+## 联网 Beta 内测构建
+
+在实验分支手动触发，保留工件加密及本机签名流程。此组合专用，不开启缓存对照或离线合成账号。
+
+```sh
+gh workflow run full-hap.yml --ref codex/linux-checkpoint -f component=all -f checkpoint=true -f beta=true -f compare_cache=false
+```
+
+仅在本机测试固定的内核和 Alpine 工件时，可用以下命令更新引导脚本并复用已绑定的 AOT 包。Beta 模式与 `--profile-check` 互斥。验收使用同一来源的连续构建，确认包内清单含 `checkpointBeta` 和 `checkpointRevision`，且不含合成账号脚本。仅覆盖安装，禁止卸载和清数据。
+
+```sh
+python3 tests/checkpoint/relink.py --beta .work/cloud/50355797464/kernel/payload/sdk .work/cloud/50509649806/alpine/payload .work/beta-runtime
+```

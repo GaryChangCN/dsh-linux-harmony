@@ -366,6 +366,11 @@ class WebRelay(unittest.TestCase):
         # seeding, modifying and verifying the persisted records.
         self.run_profile([1, 0, 2, 0, 3, 4])
 
+    def test_stock_cold_start_between_profile_restores(self):
+        # The second restore verifies the grant, settings, two messages,
+        # projection cache and workspace, then edits them and signs out.
+        self.run_profile([1, 2, 3], cold_after_seed=True)
+
     def test_invalid_credentials_block_handoff_without_rewriting(self):
         self.run_profile([0], blocked=('.credentials.yaml', b'records: ['))
 
@@ -381,7 +386,7 @@ class WebRelay(unittest.TestCase):
     def test_explicitly_disabled_storage_stays_disabled(self):
         self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
 
-    def run_profile(self, stages, blocked=None, pause_write=False):
+    def run_profile(self, stages, blocked=None, pause_write=False, cold_after_seed=False):
         fixture = Path(__file__).parent/'checkpoint'
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             root = Path(tmp)
@@ -422,6 +427,21 @@ fs.writeFileSync = function (name, data, options) {
             command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--patch', str(overlay),
                        '--no-open', '--host', '127.0.0.1', '--port', '8080',
                        '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
+            # No account requests from the synthetic profile, including
+            # during the unmodified CLI cold launch between two restores.
+            offline = root/'offline.cjs'
+            offline.write_text("""
+globalThis.fetch = async () => { throw Error('offline fixture') }
+const net = require('node:net')
+const connect = net.Socket.prototype.connect
+net.Socket.prototype.connect = function (...args) {
+  const options = Array.isArray(args[0]) ? args[0][0] : args[0]
+  if (!options?.path && options?.host !== '127.0.0.1') throw Error('offline fixture')
+  return Reflect.apply(connect, this, args)
+}
+""")
+            preload = '--require=' + str(offline)
+            env['NODE_OPTIONS'] = preload + ' ' + env['NODE_OPTIONS']
 
             def records():
                 return {p: p.read_bytes() for base in (home, documents) for p in base.rglob('*')
@@ -510,6 +530,23 @@ module.exports = async (ctx, docs) => {
                     proc.kill()
                     proc.wait()
                 (root/'checkpoint-release').unlink()
+                if cold_after_seed and stage == 1:
+                    probe = runpy.run_path(str(fixture/'boot.py'))['probe']
+                    with sp.Popen(command, env=dict(env, NODE_OPTIONS=preload), cwd=home,
+                                  stdout=sp.DEVNULL, stderr=sp.DEVNULL) as cold:
+                        try:
+                            end = time.monotonic() + 30
+                            while time.monotonic() < end and cold.poll() is None:
+                                try:
+                                    if probe(3, '127.0.0.1') == 401:
+                                        break
+                                except OSError:
+                                    pass
+                                time.sleep(.05)
+                            else:
+                                self.fail('cold service never became ready')
+                        finally:
+                            cold.kill()
                 home.rename(profile)
                 if stage in (3, 4):
                     self.assertTrue(schedule.read_bytes() == saved)
