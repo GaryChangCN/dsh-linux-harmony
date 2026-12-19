@@ -229,12 +229,14 @@ class Checkpoint(unittest.TestCase):
 @unittest.skipUnless(os.getenv('DSH_TEST_BIN'), 'set DSH_TEST_BIN to run official dsh')
 class WebRelay(unittest.TestCase):
     def test_persistent_profile_after_blank_template(self):
-        self.run_profile(4)
+        # Exercise the ordinary path without the offline fixture between
+        # seeding, modifying and verifying the persisted records.
+        self.run_profile([1, 0, 2, 0, 3, 4])
 
     def test_invalid_credentials_block_handoff_without_rewriting(self):
-        self.run_profile(1, corrupt=True)
+        self.run_profile([0], corrupt=True)
 
-    def run_profile(self, count, corrupt=False):
+    def run_profile(self, stages, corrupt=False):
         fixture = Path(__file__).parent/'checkpoint'
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             root = Path(tmp)
@@ -252,15 +254,22 @@ class WebRelay(unittest.TestCase):
                 secret.parent.mkdir()
                 secret.write_bytes(b'records: [')
                 secret.chmod(0o600)
-            else:
-                shutil.copyfile(fixture/'profile-check.cjs', root/'profile-check.cjs')
             env = dict(PATH=os.environ['PATH'], HOME=str(home), DSH_HOME=str(home/'.dsh'),
                        NO_COLOR='1', DSH_TELEMETRY_DISABLED='1', NODE_OPTIONS='--require='+str(root/'barrier.cjs'))
-            command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--no-open', '--host',
-                       '127.0.0.1', '--port', '8080', '--public-url', 'http://127.0.0.1:8080',
-                       '--trusted-host', '127.0.0.1:8080']
-            command[2:2] = ['--patch', str(overlay)]
-            for n in range(1, count + 1):
+            command = [Path(os.environ['DSH_TEST_BIN']).resolve(), 'web', '--patch', str(overlay),
+                       '--no-open', '--host', '127.0.0.1', '--port', '8080',
+                       '--public-url', 'http://127.0.0.1:8080', '--trusted-host', '127.0.0.1:8080']
+
+            def records():
+                return {p: p.read_bytes() for base in (home, documents) for p in base.rglob('*')
+                        if p.is_file() and not p.is_symlink()}
+
+            for n, stage in enumerate(stages):
+                check = root/'profile-check.cjs'
+                if stage:
+                    shutil.copyfile(fixture/check.name, check)
+                else:
+                    check.unlink(missing_ok=True)
                 route.mkdir()
                 home.mkdir()
                 proc = sp.Popen(command, env=env, cwd=home, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -270,12 +279,17 @@ class WebRelay(unittest.TestCase):
                         if proc.poll() is not None or time.monotonic() >= end:
                             self.fail(f'profile check failed at {n} / {name}')
                         time.sleep(.02)
+                relay = socket.socket(socket.AF_UNIX)
                 try:
+                    relay.bind(str(route/'broker'))
+                    relay.listen(1)
                     wait_for('before')
                     self.assertFalse((home/'.dsh/.credentials.yaml').exists())
                     # Simulate the guest bind mount only after the clean barrier.
                     home.rename(root/f'blank-{n}')
                     profile.rename(home)
+                    if not stage:
+                        before = records()
                     (root/'checkpoint-release').touch()
                     if corrupt:
                         self.assertNotEqual(proc.wait(timeout=15), 0)
@@ -285,8 +299,18 @@ class WebRelay(unittest.TestCase):
                         self.assertEqual((home/'.dsh/.credentials.yaml').read_bytes(), b'records: [')
                         return
                     wait_for('profile')
-                    self.assertEqual((route/'profile').read_text(), str(n))
+                    self.assertEqual((route/'profile').read_text(), str(stage))
+                    if not stage:
+                        wait_for('connected')
+                        client = http.client.HTTPConnection('127.0.0.1', 8080, timeout=3)
+                        try:
+                            client.request('GET', '/')
+                            self.assertEqual(client.getresponse().status, 401)
+                        finally:
+                            client.close()
+                        self.assertTrue(before and before == records(), 'persisted data changed on reopen')
                 finally:
+                    relay.close()
                     proc.kill()
                     proc.wait()
                 (root/'checkpoint-release').unlink()
