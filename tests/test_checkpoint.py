@@ -420,7 +420,7 @@ fs.writeFileSync = function (name, data, options) {
                 anchor = "mark('connected')"
                 self.assertEqual(code.count(anchor), 1)
                 code = code.replace(anchor, anchor + """
-      require('./offline-account.cjs')(context.get('deepseekAccount'), process.env.REOPEN === '1')
+      require('./offline-account.cjs')(context, process.env.REOPEN === '1')
         .then(() => mark('login-ok'), () => process.exit(1))
 """)
             (root/'barrier.cjs').write_text(code)

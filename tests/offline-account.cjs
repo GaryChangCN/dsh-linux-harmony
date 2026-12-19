@@ -26,9 +26,13 @@ function callback(state) {
   })
 }
 
-module.exports = async function testAccount(account, reopen) {
+module.exports = async function testAccount(context, reopen) {
+  const account = context.get('deepseekAccount')
   const { status } = await account.getState()
-  if (reopen) return assert.equal(status, 'credential-stored')
+  if (reopen) {
+    assert.equal(status, 'credential-stored')
+    return verifyReply(context.get('llm'))
+  }
   assert.equal(status, 'signed-out')
   const client = { locale: 'zh-CN', version: '1.0.0', timezoneOffsetSeconds: 0 }
   await account.startSignIn(client, origin, 'web')
@@ -61,6 +65,52 @@ module.exports = async function testAccount(account, reopen) {
     await waitFor(account, 'succeeded')
     assert.equal(exchanges, 1)
     assert.equal((await account.getState()).status, 'credential-stored')
+  } finally {
+    globalThis.fetch = offline
+  }
+  await verifyReply(context.get('llm'))
+}
+
+// A stored grant must also reach the official account adapter after restore.
+// Only synthetic traffic is accepted. Never delegate to the original fetch.
+async function verifyReply(llm) {
+  const model = 'deepseek-v4-pro'
+  const offline = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (url, options) => {
+    const { pathname } = new URL(url)
+    assert.equal(new Headers(options.headers).get('x-dsh-auth-token'), 'offline-test-grant')
+    if (pathname === '/models') return Response.json({ data: [{ id: model, api_capabilities: { anthropic_messages: {} } }] })
+    assert.ok(pathname.endsWith('/v1/messages'))
+    const request = JSON.parse(options.body)
+    assert.equal(request.stream, true)
+    assert.equal(request.model, model)
+    assert.equal(request.messages.at(-1).content[0].text, 'sample')
+    calls++
+    const events = [
+      { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'sample reply' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' }
+    ]
+    return new Response(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } })
+  }
+  try {
+    let text = ''
+    let finished = false
+    for await (const chunk of llm.stream({
+      provider: 'deepseek-account', model, sessionId: 'offline-account-test', signal: AbortSignal.timeout(5000),
+      messages: [{ id: 'example', role: 'user', content: [{ type: 'text', text: 'sample' }] }]
+    })) {
+      if (chunk.type === 'text-delta') text += chunk.text
+      if (chunk.type === 'finish') finished = chunk.reason.kind === 'stop'
+    }
+    assert.equal(calls, 1)
+    assert.equal(text, 'sample reply')
+    assert.ok(finished)
   } finally {
     globalThis.fetch = offline
   }
