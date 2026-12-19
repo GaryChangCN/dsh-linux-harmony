@@ -371,6 +371,9 @@ class WebRelay(unittest.TestCase):
         # projection cache and workspace, then edits them and signs out.
         self.run_profile([1, 2, 3], cold_after_seed=True)
 
+    def test_offline_login_retry_callback_and_reopen(self):
+        self.run_profile([0, 0], sign_in=True)
+
     def test_invalid_credentials_block_handoff_without_rewriting(self):
         self.run_profile([0], blocked=('.credentials.yaml', b'records: ['))
 
@@ -386,7 +389,7 @@ class WebRelay(unittest.TestCase):
     def test_explicitly_disabled_storage_stays_disabled(self):
         self.run_profile([0], blocked=('cordis.patch.yml', b'- id: storage-domain\n  disabled: true\n'))
 
-    def run_profile(self, stages, blocked=None, pause_write=False, cold_after_seed=False):
+    def run_profile(self, stages, blocked=None, pause_write=False, cold_after_seed=False, sign_in=False):
         fixture = Path(__file__).parent/'checkpoint'
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
             root = Path(tmp)
@@ -412,6 +415,14 @@ fs.writeFileSync = function (name, data, options) {
   } finally { fs.closeSync(fd) }
 }
 """
+            if sign_in:
+                shutil.copyfile(fixture.parent/'offline-account.cjs', root/'offline-account.cjs')
+                anchor = "mark('connected')"
+                self.assertEqual(code.count(anchor), 1)
+                code = code.replace(anchor, anchor + """
+      require('./offline-account.cjs')(context.get('deepseekAccount'), process.env.REOPEN === '1')
+        .then(() => mark('login-ok'), () => process.exit(1))
+""")
             (root/'barrier.cjs').write_text(code)
             documents = root/'persistent-documents'
             overlay = root/'workspace.yml'
@@ -448,6 +459,8 @@ net.Socket.prototype.connect = function (...args) {
                         if p.is_file() and not p.is_symlink()}
 
             for n, stage in enumerate(stages):
+                if sign_in:
+                    env['REOPEN'] = str(n)
                 check = root/'profile-check.cjs'
                 timing = profile/'.dsh/.checkpoint-timing'
                 if stage or n == 3:
@@ -519,12 +532,15 @@ module.exports = async (ctx, docs) => {
                     self.assertEqual((route/'profile').read_text(), str(stage))
                     self.assertTrue((route/'configured').is_dir() and (route/'reloaded').is_dir())
                     self.assertEqual((route/'reopened').is_dir(), stage not in (3, 4))
-                    self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4)
+                    self.assertEqual((route/'theme').is_dir(), n > 0 and stage != 4 and not sign_in)
                     if not stage:
                         wait_for('connected')
                         probe = runpy.run_path(str(fixture/'boot.py'))['probe']
                         self.assertEqual(probe(3, '127.0.0.1'), 401)
-                        self.assertTrue(before and before == records(), 'persisted data changed on reopen')
+                        if sign_in:
+                            wait_for('login-ok')
+                        if not sign_in or n > 0:
+                            self.assertTrue(before and before == records(), 'persisted data changed on reopen')
                 finally:
                     relay.close()
                     proc.kill()
