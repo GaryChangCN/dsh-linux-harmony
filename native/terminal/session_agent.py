@@ -12,7 +12,6 @@ import struct
 import termios
 import time
 import tty
-import platform
 from dsh_service import DshService
 from pathlib import Path
 
@@ -95,8 +94,9 @@ def system_info():
     mem = dict(line.split(':', 1) for line in Path('/proc/meminfo').read_text().splitlines())
     total = int(mem['MemTotal'].split()[0]) * 1024
     available = int(mem.get('MemAvailable', mem['MemFree']).split()[0]) * 1024
-    return dict(distribution=release.get('PRETTY_NAME', 'Linux'), kernel=platform.release(),
-                architecture=platform.machine(), totalBytes=fs.f_blocks*fs.f_frsize,
+    system = os.uname()
+    return dict(distribution=release.get('PRETTY_NAME', 'Linux'), kernel=system.release,
+                architecture=system.machine, totalBytes=fs.f_blocks*fs.f_frsize,
                 usedBytes=(fs.f_blocks-fs.f_bfree)*fs.f_frsize, freeBytes=fs.f_bavail*fs.f_frsize,
                 memoryBytes=total, memoryUsedBytes=total-available, cpus=os.cpu_count() or 1)
 

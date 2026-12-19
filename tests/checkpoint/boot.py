@@ -2,7 +2,6 @@
 """Restore a clean Web template against the isolated guest’s persistent home."""
 from contextlib import contextmanager
 import hashlib
-import http.client
 import json
 import tempfile
 import os
@@ -69,6 +68,7 @@ def wait_for(path, proc=None, timeout=30):
 
 
 def wait_for_web():
+    import http.client
     # A restored JS stack can prove its identity before libuv starts listening.
     # Leave time for sync and the broker's 160 s handoff deadline.
     until = min(time.monotonic() + 90, started + 145)
@@ -172,15 +172,21 @@ def restore(image, home):
     if os.path.lexists(route / 'after') or os.path.lexists(gate):
         record('stale proof')
         return False
+    # Overlap CRIU with console startup. The JS thread cannot cross the
+    # gate, mount the user home or publish a URL before the broker is ready.
+    broker = route / 'broker'
+    if os.path.lexists(broker) and not broker.is_socket():
+        record('failure', 'BrokerType', 0)
+        return False
+    record('location', 'template-' + meta['template'])
+    if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
+        return False
     for _ in range(200):
-        if (route / 'broker').is_socket():
+        if broker.is_socket():
             break
         time.sleep(.05)
     else:
         record('failure', 'BrokerTimeout', 0)
-        return False
-    record('location', 'template-' + meta['template'])
-    if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
         return False
     # The template was made against a new tmpfs directory. Expose the
     # persistent home only now, while the restored main thread is parked.
@@ -202,6 +208,8 @@ def restore(image, home):
         record('proof', 0)
         return False
     record('location', 'memory')
+    # Import the HTTP stack while Node reloads the persistent profile.
+    import http.client
     if not wait_for(route / 'profile', timeout=60):
         record('failure', 'Profile', 0)
         return False
@@ -241,10 +249,13 @@ def run():
             line.startswith('7ffffffff000-800000000000 r-xp ') and line.endswith('[sigpage]') for line in maps):
         record('unsupported layout')
         return
-    if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
-        record('loader failed')
-        return
-    record('loader ok')
+    # The first save probes the loader. Reopens run the same binary
+    # directly and still require a successful restore and memory proof.
+    if not (base / 'web').exists():
+        if sp.run([tool, '--version'], capture_output=True, timeout=15).returncode:
+            record('loader failed')
+            return
+        record('loader ok')
     if Path(__file__).with_name('profile-check.cjs').is_file():
         # Never send the synthetic account's requests to an external service.
         if sp.run(['/bin/busybox', 'route', 'del', 'default'], timeout=5).returncode:

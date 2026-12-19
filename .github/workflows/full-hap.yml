@@ -101,6 +101,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           root="$RUNNER_TEMP/image/root"
           sudo bash tests/checkpoint/install.sh "$root"
+          if [[ "${{ inputs.component }}" == all ]]; then
+            sudo install -m644 tests/checkpoint/profile-check.cjs "$root/opt/checkpoint/"
+          fi
           sudo mkfs.erofs --quiet -zlz4 "$RUNNER_TEMP/image/test.erofs" "$root"
           sudo fsck.erofs "$RUNNER_TEMP/image/test.erofs"
           sudo mv "$RUNNER_TEMP/image/test.erofs" "$RUNNER_TEMP/image/alpine.erofs"
@@ -150,7 +153,7 @@ jobs:
           variants=()
           if [[ "${{ inputs.checkpoint }}" == true ]]; then
             python3 scripts/engine.py "$u/artifact/full/sdk" "$lib"
-            variants+=(--checkpoint)
+            variants+=(--checkpoint-profile)
           elif [[ "${{ inputs.compare_cache }}" == true ]]; then
             python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
             wide="$RUNNER_TEMP/wide/libharmosail_linux.so"

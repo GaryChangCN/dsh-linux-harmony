@@ -223,6 +223,10 @@ class Runtime(unittest.TestCase):
                 send(dict(id=ident, op='write', data=base64.b64encode(line+b'\r').decode()))
             try:
                 self.assertEqual(receive()['kind'], 'ready')
+                if sys.platform.startswith('linux'):
+                    send(dict(op='system_info'))
+                    info = receive()['info']
+                    self.assertEqual((info['kernel'], info['architecture']), (os.uname().release, os.uname().machine))
                 send(dict(id='dsh', op='start_dsh'))
                 error = receive()
                 self.assertEqual(error['phase'], 'failed')
