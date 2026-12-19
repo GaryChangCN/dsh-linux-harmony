@@ -146,6 +146,24 @@ class Checkpoint(unittest.TestCase):
         self.assertEqual(events[3:], ['location configured-1000', 'location reloaded-3000',
                                       'location profile-0', 'proof 1'])
 
+    def test_prefetch_only_advises_largest_validated_pages_and_is_optional(self):
+        pages = self.image/'pages-1.img'
+        with pages.open('wb') as out:
+            out.truncate(32 * 1024 * 1024)
+        (self.image/'pages-2.img').write_bytes(b'small')
+        (self.image/'pages-3.img').symlink_to(pages)
+        files = self.boot.inventory(self.image)
+        with patch.object(os, 'posix_fadvise', create=True, side_effect=OSError()) as advise, \
+                patch.object(os, 'POSIX_FADV_WILLNEED', 3, create=True):
+            self.assertFalse(self.boot.restore(self.image, self.home))
+            advise.assert_not_called()
+            self.boot.prefetch_pages(self.image, files)
+            advise.assert_called_once()
+            fd, offset, count, mode = advise.call_args.args
+            self.assertEqual((offset, count, mode), (0, 16 * 1024 * 1024, 3))
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
     def test_failed_restore_leaves_image_and_gate_closed(self):
         with patch.object(Path, 'is_socket', return_value=True), \
                 patch.object(self.boot, 'invoke', return_value=False):
@@ -425,6 +443,8 @@ module.exports = async (ctx, docs) => {
                     relay.bind(str(route/'broker'))
                     relay.listen(1)
                     wait_for('before')
+                    self.assertTrue((route/'warmed').is_dir())
+                    self.assertFalse((route/'listening').exists())
                     self.assertFalse((home/'.dsh/.credentials.yaml').exists())
                     # Simulate the guest bind mount only after the clean barrier.
                     home.rename(root/f'blank-{n}')

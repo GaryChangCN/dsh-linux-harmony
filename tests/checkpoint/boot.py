@@ -225,6 +225,25 @@ def prepare(command, home, image):
     return True
 
 
+def prefetch_pages(image, files):
+    # Start reading the main memory image while CRIU loads its libraries
+    # and metadata. Advice is optional and must not change restore semantics.
+    if not hasattr(os, 'posix_fadvise'):
+        return
+    pages = [name for name in files if re.fullmatch(r'pages-[0-9]+\.img', name) and files[name] > 0]
+    if not pages:
+        return
+    name = max(pages, key=files.get)
+    try:
+        fd = os.open(image / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            os.posix_fadvise(fd, 0, min(files[name], 16 * 1024 * 1024), os.POSIX_FADV_WILLNEED)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def restore(image, home):
     # The template and user home persist separately. Gate, broker, proof and
     # attempt marker all belong to this boot's tmpfs.
@@ -246,6 +265,7 @@ def restore(image, home):
         record('failure', 'BrokerType', 0)
         return False
     record('location', 'template-' + meta['template'])
+    prefetch_pages(image, meta['files'])
     if not invoke(image, 'restore', '-d', '--shell-job', '--file-locks'):
         return False
     for _ in range(200):

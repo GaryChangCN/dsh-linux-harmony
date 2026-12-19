@@ -28,11 +28,19 @@ globalThis[defer] = (create, ctx) => {
       if (fs.readSync(fd, entropy, 0, entropy.length, null) !== entropy.length) process.exit(1)
     } finally { fs.closeSync(fd) }
     const auth = create(entropy.subarray(0, 32), entropy.subarray(32))
+    delete pendingAuth.authorizeIndex
     delete pendingAuth.authenticatedUrl
     Object.setPrototypeOf(pendingAuth, auth)
     return auth.authenticatedUrl(base)
   }
   const pendingAuth = {
+    // The temporary loopback server has no secret, token or cookie.
+    // There is no path from a warmup request to an authenticated page.
+    authorizeIndex(req, res) {
+      res.writeHead(401, { 'cache-control': 'no-store' })
+      res.end()
+      return false
+    },
     authenticatedUrl(url) {
       if (String(url) !== 'http://127.0.0.1:8080/') process.exit(1)
       base = url
@@ -242,6 +250,30 @@ async function resume(server, host) {
   mark('returned')
 }
 
+// Exercise Node's HTTP parser and the DSH index route on the blank home.
+// Drain both ends and the temporary listener before taking the snapshot.
+// A new 401 from the real authorizer is still required on every restore.
+function warmIndex(server, host) {
+  const options = {
+    host: '127.0.0.1', port: server.address().port, path: '/', agent: false,
+    headers: { Host: '127.0.0.1:8080', Connection: 'close' }
+  }
+  const request = require('node:http').get(options, response => {
+    if (response.statusCode !== 401 || response.headers['set-cookie']) process.exit(1)
+    response.resume()
+    response.once('end', () => {
+      if (!response.complete) process.exit(1)
+      server.close(error => {
+        if (error) process.exit(1)
+        mark('warmed')
+        setImmediate(() => setImmediate(() => resume(server, host).catch(() => process.exit(1))))
+      })
+    })
+  })
+  request.setTimeout(5000, () => process.exit(1))
+  request.on('error', () => process.exit(1))
+}
+
 net.Server.prototype.listen = function (...args) {
   if (args[0] !== 8080) return Reflect.apply(listen, this, args)
   net.Server.prototype.listen = listen
@@ -252,10 +284,7 @@ net.Server.prototype.listen = function (...args) {
     if (line !== 'dsh web: ' + pending) return log.call(console, line, ...rest)
     console.log = log
     if (!this.listening) process.exit(1)
-    this.close(error => {
-      if (error) process.exit(1)
-      setImmediate(() => setImmediate(() => resume(this, host).catch(() => process.exit(1))))
-    })
+    setImmediate(() => warmIndex(this, host))
   }
   return listen.call(this, 0, '127.0.0.1', args[2])
 }
