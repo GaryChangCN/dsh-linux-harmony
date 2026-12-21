@@ -215,7 +215,8 @@ export struct WorkspacePane {
         Row() {
           ForEach(this.crumbs, (item: Place, index: number) => {
             if (index > 0) {
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(10).fontColor([this.p.muted])
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(20).width(16).height(20)
+                .fontColor([this.p.muted]).accessibilityLevel('no')
             }
             Button(item.title, { type: ButtonType.Normal }).fontSize(16).height(44)
               .fontWeight(this.folder.path === item.path ? FontWeight.Bold : FontWeight.Medium)
@@ -316,7 +317,7 @@ export struct WorkspacePane {
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           if (item.kind === 'folder') {
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).margin({ right: 13 })
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).width(24).height(24).fontColor([this.p.muted]).accessibilityLevel('no').margin({ right: 5 })
           }
         }.width('100%').constraintSize({ minHeight: 56 }).padding({ top: 8, bottom: 8, left: 12 })
       }.layoutWeight(1).padding(0).backgroundColor(Color.Transparent)

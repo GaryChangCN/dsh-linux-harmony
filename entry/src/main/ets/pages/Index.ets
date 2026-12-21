@@ -5,9 +5,9 @@ import { launchBrowser } from '../runtime/ExternalApps';
 import { BrowserSession, MiniBrowser } from '../components/MiniBrowser';
 import { PortRule, portRules, portError, localPort, previewLink } from '../runtime/Ports';
 import { NetworkMonitor } from '../runtime/NetworkMonitor';
-import { startupSteps, startupStep, recoveryAction, servicePhase } from '../runtime/Startup';
+import { keepDraft, startupSteps, startupStep, recoveryAction, servicePhase } from '../runtime/Startup';
 import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
-import { systemDateTime } from '@kit.BasicServicesKit';
+import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { KeyboardAvoidMode, SymbolGlyphModifier } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
@@ -67,7 +67,10 @@ struct Index {
   @State detail: string = '';
   @State launch: string = '';
   @State @Watch('updateFrame') webError: boolean = false;
-  @State waitSeconds: number = 0;
+  @State private draft: string = '';
+  @State private editingDraft: boolean = false;
+  @State private copyingDraft: boolean = false;
+  @State private slowPage: boolean = false;
   private pageStarted: number = 0;
   @State loadingPage: boolean = false;
   @State ports: PortRule[] = [];
@@ -128,7 +131,7 @@ struct Index {
     this.pageStarted = elapsedMs();
     try {
       this.webError = false;
-      this.waitSeconds = 0;
+      this.slowPage = false;
       // After the initial token exchange, reconnect with the session cookie.
       this.web.loadUrl(this.pageMs ? ORIGIN : this.launch);
       this.loadingPage = true;
@@ -218,7 +221,7 @@ struct Index {
     const t = ++this.ticket;
     this.resumeNote = '';
     this.webError = false;
-    this.waitSeconds = 0;
+    this.slowPage = false;
     this.phase = 'disk';
     this.detail = '';
     this.diskMs = this.linuxMs = this.serviceMs = this.pageMs = 0;
@@ -305,9 +308,8 @@ struct Index {
     // The Alpine console starts the broker directly. No prompt matching or
     // shell input is needed, including when the first frame spans several reads.
     this.sessions.read(guest.terminalRead());
-    if (this.phase === 'linux' || this.phase === 'starting' || (this.loadingPage && !this.webError)) {
-      const seconds = Math.floor((elapsedMs() - (this.loadingPage ? this.pageStarted : this.startedAt)) / 1000);
-      if (seconds !== this.waitSeconds) this.waitSeconds = seconds;
+    if (this.loadingPage && !this.webError && !this.slowPage && elapsedMs() - this.pageStarted >= 8000) {
+      this.slowPage = true;
     }
     if (!this.online && elapsedMs() > this.deadline) {
       guest.terminalStop();
@@ -356,7 +358,7 @@ struct Index {
       this.detail = '无法映射本机 8080 端口。' + mappingError;
     }
     this.pageStarted = elapsedMs();
-    this.waitSeconds = 0;
+    this.slowPage = false;
     this.loadingPage = !!this.launch;
     if (this.phase === 'ready' && !this.launch) {
       this.phase = 'failed';
@@ -669,7 +671,7 @@ struct Index {
   private restartService(): void {
     this.clearLogin();
     this.webError = false;
-    this.waitSeconds = 0;
+    this.slowPage = false;
     this.startedAt = this.milestone = elapsedMs();
     this.restartSample = true;
     this.totalMs = this.pageMs = this.serviceMs = 0;
@@ -726,12 +728,85 @@ struct Index {
     return this.online ? '请重试启动服务。文件和终端仍可使用。' : '请检查手机存储空间，再重新启动环境。';
   }
 
+  private async copyDraft(): Promise<void> {
+    const text = this.draft;
+    if (!text || this.copyingDraft) return;
+    this.copyingDraft = true;
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const options = data.getProperty();
+      options.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(options);
+      await pasteboard.getSystemPasteboard().setData(data);
+      if (this.draft === text) {
+        this.editingDraft = false;
+        this.draft = '';
+      }
+      this.toast('已复制，请在对话输入框中粘贴');
+    } catch (_) {
+      this.toast('未能复制，草稿已保留');
+    } finally {
+      this.copyingDraft = false;
+    }
+  }
+
+  @Builder
+  draftEditor() {
+    Column({ space: 8 }) {
+      TextArea({ text: this.draft, placeholder: '先写下你想做的事…' })
+        .id('startup-draft').accessibilityText('本次对话草稿')
+        .fontSize(16).fontColor(this.p.foreground).placeholderColor(this.p.muted)
+        .backgroundColor(Color.Transparent).padding(6).height(108).width('100%')
+        .onFocus(() => { this.editingDraft = true; })
+        .onBlur(() => { this.editingDraft = false; })
+        .onChange((text: string) => { this.draft = text; })
+      Row({ space: 8 }) {
+        if (this.draft.length > 0) {
+          Text('仅本次保留').fontSize(12).fontColor(this.p.muted).layoutWeight(1)
+          Button(this.phase === 'ready' && !this.loadingPage && !this.webError && !this.lowSpace ?
+            '复制并打开对话' : '复制草稿')
+            .fontSize(14).height(38).padding({ left: 16, right: 16 })
+            .backgroundColor(this.p.accent).fontColor(this.p.onAccent)
+            .enabled(!this.copyingDraft).onClick(() => { this.copyDraft(); })
+        } else if (this.editingDraft && this.phase === 'ready' && !this.loadingPage) {
+          this.action('进入对话', () => { this.editingDraft = false; }, true)
+        } else {
+          Text('草稿仅在本机临时保留，不会自动发送').fontSize(12).fontColor(this.p.secondary)
+        }
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.padding(14).backgroundColor(this.p.surface).borderRadius(22).width('100%')
+  }
+
+  @Builder
+  startupTrack() {
+    Row({ space: 6 }) {
+      ForEach(startupSteps(this.restartSample), (label: string, index: number) => {
+        Column({ space: 7 }) {
+          Row().height(4).borderRadius(2).width('100%')
+            .backgroundColor(index < startupStep(this.phase, this.restartSample) ||
+              (this.phase === 'ready' && !this.loadingPage) ? this.p.accent :
+              index === startupStep(this.phase, this.restartSample) ? this.p.secondary : this.p.border)
+          Text(label).fontSize(12).fontColor(index === startupStep(this.phase, this.restartSample) ?
+            this.p.accent : this.p.muted)
+        }.layoutWeight(1)
+      }, (label: string) => label)
+    }.width('100%').constraintSize({ maxWidth: this.restartSample ? 200 : 340 })
+  }
+
   @Builder
   statusPane() {
     Scroll() {
       Column({ space: 16 }) {
-        Image($r('app.media.mark')).width(48).height(48).fillColor(this.p.accent).accessibilityLevel('no')
-        Text(this.title()).fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+        Row({ space: 10 }) {
+          Image($r('app.media.mark')).width(32).height(32).fillColor(this.p.accent).accessibilityLevel('no')
+          Text('DSH Linux').fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+        }
+        if (this.tab === 0 && (keepDraft(this.draft, this.editingDraft) ||
+          (!this.lowSpace && !this.webError && startupStep(this.phase, this.restartSample) >= 0))) {
+          this.draftEditor()
+        }
+        Text(this.phase === 'ready' && !this.loadingPage && !this.webError && !this.lowSpace ?
+          '对话已就绪' : this.title()).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.p.foreground)
           .textAlign(TextAlign.Center)
         if (this.lowSpace || this.webError || this.phase === 'failed' || this.phase === 'interrupted' ||
           this.phase === 'stopped' || this.phase === 'missing') {
@@ -745,24 +820,7 @@ struct Index {
             this.action('重启服务', () => this.confirm(true))
           }
         } else if (startupStep(this.phase, this.restartSample) >= 0) {
-          Row({ space: 6 }) {
-            ForEach(startupSteps(this.restartSample), (label: string, index: number) => {
-              Column({ space: 10 }) {
-                if (index === startupStep(this.phase, this.restartSample)) {
-                  LoadingProgress().width(20).height(20).color(this.p.accent)
-                } else if (index < startupStep(this.phase, this.restartSample)) {
-                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill')).fontSize(20).fontColor([this.p.accent])
-                } else {
-                  Stack() {
-                    Rect().width(8).height(8).radius(4).fill(this.p.border)
-                  }.width(20).height(20)
-                }
-                Text(label).fontSize(13).fontColor(index === startupStep(this.phase, this.restartSample) ?
-                  this.p.accent : this.p.muted)
-              }.layoutWeight(1)
-            }, (label: string) => label)
-          }.padding({ top: 18, bottom: 18, left: 8, right: 8 }).borderRadius(22).backgroundColor(this.p.surface)
-            .width('100%').constraintSize({ maxWidth: this.restartSample ? 208 : 360 }).margin({ top: 12 })
+          this.startupTrack()
           if (this.phase === 'disk' || this.phase === 'linux') {
             Text('首次准备可能较久，请保持应用打开。')
               .fontSize(14).textAlign(TextAlign.Center).fontColor(this.p.secondary)
@@ -770,19 +828,14 @@ struct Index {
             Text('Linux 已就绪，可以先使用文件和终端。')
               .fontSize(14).textAlign(TextAlign.Center).fontColor(this.p.secondary)
           }
-          if (this.waitSeconds >= 8) {
-            Text('已等待 ' + this.waitSeconds + ' 秒').fontSize(14).fontColor(this.p.secondary)
-            if (this.loadingPage) {
-              Flex({ justifyContent: FlexAlign.Center, wrap: FlexWrap.Wrap }) {
-                this.action('显示页面', () => { this.loadingPage = false; })
-                this.action('重新加载', () => this.reload(), true)
-              }.width('100%')
-            }
+          if (this.loadingPage && this.slowPage) {
+            Flex({ justifyContent: FlexAlign.Center, wrap: FlexWrap.Wrap }) {
+              this.action('显示页面', () => { this.loadingPage = false; })
+              this.action('重新加载', () => this.reload(), true)
+            }.width('100%')
           }
-        } else {
-          LoadingProgress().width(26).height(26).color(this.p.accent)
         }
-      }.width('100%').constraintSize({ maxWidth: 400 }).padding({ left: 24, right: 24, top: 20, bottom: 20 })
+      }.width('100%').constraintSize({ maxWidth: 420 }).padding({ left: 24, right: 24, top: 20, bottom: 20 })
     }.width('100%').height('100%').align(Alignment.Center).backgroundColor(this.p.background)
   }
 
@@ -863,9 +916,9 @@ struct Index {
         })
         .onRenderExited(() => { if (this.launch) this.webError = true; })
         .width('100%').height('100%')
-        .visibility(this.tab === 0 && !this.lowSpace && !this.webError ? Visibility.Visible : Visibility.Hidden)
+        .visibility(this.tab === 0 && !this.lowSpace && !this.webError && !keepDraft(this.draft, this.editingDraft) ? Visibility.Visible : Visibility.Hidden)
     }
-    if (this.tab === 0 && (!this.launch || this.loadingPage || this.webError || this.lowSpace)) {
+    if (this.tab === 0 && !this.chatReady()) {
       this.statusPane()
     }
   }
@@ -892,7 +945,8 @@ struct Index {
   }
 
   private chatReady(): boolean {
-    return !!this.launch && !this.loadingPage && !this.webError && !this.lowSpace;
+    return !!this.launch && !this.loadingPage && !this.webError && !this.lowSpace &&
+      !keepDraft(this.draft, this.editingDraft);
   }
 
   private showTabBar(): boolean {

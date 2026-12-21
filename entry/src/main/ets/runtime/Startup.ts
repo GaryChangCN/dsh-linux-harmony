@@ -23,3 +23,8 @@ export function recoveryAction(lowSpace: boolean, pageError: boolean, phase: str
   if (phase === 'interrupted' && online) return '重启 DSH 服务';
   return online ? '重试启动服务' : '重新启动环境';
 }
+
+// Do not replace the native editor while an IME is composing the first character.
+export function keepDraft(text: string, focused: boolean): boolean {
+  return text.length > 0 || focused;
+}

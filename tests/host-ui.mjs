@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { startupSteps, startupStep, servicePhase, recoveryAction } from '../entry/src/main/ets/runtime/Startup.ts'
+import { keepDraft, startupSteps, startupStep, servicePhase, recoveryAction } from '../entry/src/main/ets/runtime/Startup.ts'
 import { NAV_SIZE, navX, navY, navFraction } from '../entry/src/main/ets/runtime/ChatNavigation.ts'
 import assert from 'node:assert/strict'
 import { splitTerminalLine, terminalInk } from '../entry/src/main/ets/input/TerminalLine.ts'
@@ -121,6 +121,26 @@ assert.equal(recoveryAction(false, false, 'missing', false), '')
 
 const { DARK_CANVAS, LIGHT_CANVAS } = await import('../entry/src/main/ets/theme/WebTheme.ts')
 const { readFileSync } = await import('node:fs')
+
+// The first frame accepts input, even when Linux or DSH is still cold.
+assert.equal(keepDraft('', false), false)
+assert.equal(keepDraft('', true), true) // composing with an IME
+assert.equal(keepDraft('项目需求', false), true)
+assert.equal(keepDraft('  ', false), true)
+const host = name => readFileSync(new URL('../entry/src/main/ets/' + name + '.ets', import.meta.url), 'utf8')
+const page = host('pages/Index')
+const startView = page.slice(page.indexOf('  draftEditor()'), page.indexOf('  conversation()'))
+assert.match(startView, /TextArea[\s\S]+startup-draft/)
+assert.doesNotMatch(startView, /LoadingProgress|waitSeconds/)
+assert.match(page, /private chatReady[\s\S]*?!keepDraft\(this.draft, this.editingDraft\)/)
+for (const pane of ['WorkspacePane', 'SettingsPanel', 'TerminalPane']) {
+  const arrows = [...host('components/' + pane).matchAll(/sys\.symbol\.chevron_(?:right|down)'\)\)\.fontSize\((\d+)\)\.width\((\d+)\)\.height\((\d+)\)/g)]
+  assert.ok(arrows.length >= (pane === 'TerminalPane' ? 1 : 2), pane)
+  for (const [,size,w,h] of arrows) {
+    // HarmonyOS measured the right chevron at half its nominal font size.
+    assert.ok(Number(size) >= 20 && Number(w) >= 16 && Number(h) >= 20)
+  }
+}
 for (const [mode, color] of [['base', LIGHT_CANVAS], ['dark', DARK_CANVAS]]) {
   const file = new URL(`../entry/src/main/resources/${mode}/element/color.json`, import.meta.url)
   const { color: colors } = JSON.parse(readFileSync(file, 'utf8'))
@@ -133,6 +153,43 @@ assert.equal(LIGHT_CANVAS, '#FFFFFF')
 // A failed mode change must not ride along with a later accent write.
 const { runInNewContext } = await import('node:vm')
 const { stripTypeScriptTypes } = await import('node:module')
+{
+  const source = page.slice(page.indexOf('  private async copyDraft()'), page.indexOf('  @Builder\n  draftEditor()'))
+  const copied = []
+  let finish
+  const pasteboard = {
+    MIMETYPE_TEXT_PLAIN: 'text/plain',
+    ShareOption: { LOCALDEVICE: 'local' },
+    createData(type, text) {
+      return { type, text, getProperty: () => ({}), setProperty(p) { this.scope = p.shareOption } }
+    },
+    getSystemPasteboard: () => ({
+      setData(data) {
+        copied.push([data.type, data.text, data.scope])
+        return new Promise((resolve, reject) => { finish = ok => ok ? resolve() : reject(new Error()) })
+      }
+    })
+  }
+  const editor = runInNewContext(stripTypeScriptTypes('class Editor {\n' + source + '\n}\nnew Editor()'), { pasteboard })
+  editor.toast = () => {}
+  editor.draft = 'one'
+  let completion = editor.copyDraft()
+  await editor.copyDraft()
+  assert.deepEqual(copied, [['text/plain', 'one', 'local']])
+  editor.draft = 'two'
+  finish(true)
+  await completion
+  assert.equal(editor.draft, 'two')
+  completion = editor.copyDraft()
+  finish(false)
+  await completion
+  assert.equal(editor.draft, 'two')
+  completion = editor.copyDraft()
+  finish(true)
+  await completion
+  assert.equal(editor.draft, '')
+  assert.equal(editor.copyingDraft, false)
+}
 const appearance = readFileSync(new URL('../entry/src/main/ets/theme/Appearance.ets', import.meta.url), 'utf8')
 const app = new Map()
 let disk = new Map([['mode', 'dark'], ['accent', 'green']])

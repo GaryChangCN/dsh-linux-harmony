@@ -102,7 +102,7 @@ export struct SettingsPanel {
             Text(description).fontSize(12).fontColor(this.p.muted).width('100%')
           }
         }.layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([this.p.muted]).accessibilityLevel('no')
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).width(24).height(24).fontColor([this.p.muted]).accessibilityLevel('no')
       }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
     }.width('100%').padding(0).borderRadius(12).backgroundColor(this.p.raised)
       .onClick(() => {
@@ -142,7 +142,7 @@ export struct SettingsPanel {
             .constraintSize({ maxWidth: service ? '47%' : '40%' })
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.p.muted]).accessibilityLevel('no')
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(24).width(24).height(24).fontColor([this.p.muted]).accessibilityLevel('no')
       }.width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
     }.width('100%').padding(0).borderRadius(0).backgroundColor(this.p.surface).onClick(() => this.open(label))
   }

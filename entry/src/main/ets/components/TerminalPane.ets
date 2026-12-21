@@ -343,7 +343,7 @@ export struct TerminalPane {
               .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.following || this.keysPinned ? 136 : 96 })
               .fontColor(this.palette.foreground)
             if (this.unread) { Rect().width(7).height(7).radius(4).fill(this.palette.accent) }
-            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([this.palette.muted])
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(24).width(24).height(24).fontColor([this.palette.muted])
           }
         }.height(40).padding({ left: 8, right: 8 }).backgroundColor(Color.Transparent)
           .accessibilityText('切换终端会话，' + this.name)
