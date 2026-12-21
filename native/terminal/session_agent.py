@@ -124,9 +124,22 @@ def main():
             except KeyError:
                 pass
 
+    relays = None
+
     def command(value):
+        nonlocal relays
         if not isinstance(value, dict):
             raise ValueError('Invalid request')
+        if value.get('op') == 'preview_ports':
+            if relays is None:
+                from preview import PreviewRelays
+                relays = PreviewRelays(selector)
+            try:
+                relays.sync(value.get('ports'))
+                emit('preview_ports', seq=value.get('seq'))
+            except (ValueError, OSError):
+                emit('preview_ports', seq=value.get('seq'), message='无法连接 Linux 本机端口')
+            return
         if value.get('id') == 'dsh':
             dsh.request(value)
             return
@@ -201,7 +214,7 @@ def main():
                         session.close()
                         del sessions[session.id]
                         emit('exited', session.id, code=os.waitstatus_to_exitcode(status))
-            for key, _ in selector.select(0.02 if outgoing or any(s.pending for s in sessions.values()) else 0.10):
+            for key, mask in selector.select(0.02 if outgoing or any(s.pending for s in sessions.values()) else 0.10):
                 if key.fd == 0:
                     data = os.read(0, 8192)
                     if not data:
@@ -220,6 +233,8 @@ def main():
                 elif key.data is dsh:
                     # The next poll drains the pipe, including EOF and restart.
                     continue
+                elif not isinstance(key.data, Session):
+                    key.data.ready(key.fileobj, mask)
                 elif len(outgoing) < 262144:
                     session = key.data
                     # A close request in the same select batch can unregister
@@ -240,6 +255,8 @@ def main():
                         remove_fd(session)
                         session.eof = True
     finally:
+        if relays is not None:
+            relays.sync([])
         dsh.close()
         for session in sessions.values():
             session.close()

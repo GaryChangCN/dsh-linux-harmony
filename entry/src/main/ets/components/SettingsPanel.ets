@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { bundleManager } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { LinuxInfo } from '../input/TerminalSessions';
 import { AppPalette, makePalette } from '../theme/Appearance';
 import { AppearanceSettings } from './AppearanceSettings';
+import { PortSettings } from './PortSettings';
+import { PortRule } from '../runtime/Ports';
+import { openHarmoSail } from '../runtime/ExternalApps';
 import { PrivacyContent } from './PrivacyContent';
 
 @Component
@@ -15,6 +18,10 @@ export struct SettingsPanel {
   @StorageLink('dshCpus') cpus: number = 0;
   @StorageLink('linuxBackgroundNotice') notice: string = '切到后台后，任务可能被系统暂停。';
   @Link @Watch('resetScroll') trail: string[];
+  @StorageLink('systemBrowser') systemBrowser: boolean = false;
+  openPreview: (link: string) => void = () => {};
+  @Prop ports: PortRule[];
+  updatePorts: (host: number, guest: number) => string = () => '';
   @Prop status: string;
   @Prop healthy: boolean;
   @Prop online: boolean;
@@ -165,11 +172,17 @@ export struct SettingsPanel {
       this.preference('DSH 服务', $r('sys.symbol.square_stack_3d_fill'), '#5B79A1',
         () => this.status, true)
       this.separator()
+      this.preference('端口映射', $r('sys.symbol.arrow_left_arrow_right'), '#15877D',
+        () => this.online ? this.ports.length + ' 个端口' : '')
+      this.separator()
       this.preference('后台与休眠', $r('sys.symbol.moon_fill'), '#7562DB')
     }.width('100%').backgroundColor(this.p.surface).borderRadius(18).clip(true)
     Column() {
       this.preference('外观', $r('sys.symbol.paintpalette_fill'), '#E85771',
         () => this.mode === 'system' ? '跟随系统' : (this.mode === 'dark' ? '深色' : '浅色'))
+      this.separator()
+      this.preference('浏览器', $r('sys.symbol.link'), '#2876EF',
+        () => this.systemBrowser ? '系统浏览器' : '内置浏览器')
       this.separator()
       Row({ space: 6 }) {
         Text('终端字号').fontSize(15).fontColor(this.p.foreground).layoutWeight(1)
@@ -248,6 +261,20 @@ export struct SettingsPanel {
   details() {
     if (this.current() === '外观') {
       AppearanceSettings()
+    } else if (this.current() === '浏览器') {
+      this.section('网页和开发预览')
+      Row({ space: 8 }) {
+        ForEach(['内置浏览器', '系统浏览器'], (title: string, index: number) => {
+          Button(title, { type: ButtonType.Normal }).height(44).layoutWeight(1).borderRadius(12).fontSize(15)
+            .backgroundColor(this.systemBrowser === (index === 1) ? this.p.selected : this.p.raised)
+            .fontColor(this.systemBrowser === (index === 1) ? this.p.selectedText : this.p.secondary)
+            .accessibilitySelected(this.systemBrowser === (index === 1))
+            .onClick(() => { this.systemBrowser = index === 1; })
+        })
+      }.width('100%')
+      this.note('内置浏览器可在应用内预览网页，也可以随时将普通网页转到系统浏览器。')
+      this.section('DeepSeek 登录')
+      this.note('登录始终使用内置浏览器，让 DSH 保持前台运行并接收授权回调。')
     } else if (this.current() === '性能与资源') {
       this.resources()
     } else if (this.current() === '启动耗时') {
@@ -274,6 +301,8 @@ export struct SettingsPanel {
         }
       }
       this.note('在对话页的官方设置中管理模型、密钥和工具权限。')
+    } else if (this.current() === '端口映射') {
+      PortSettings({ openPreview: this.openPreview, ports: this.ports, updatePorts: this.updatePorts, online: this.online, ready: this.phase === 'ready' })
     } else if (this.current() === '后台与休眠') {
       this.note(this.notice)
       this.note('暂停对话与终端任务并返回桌面。重新打开时会尝试从内存恢复，系统回收进程后需要冷启动。')
@@ -282,7 +311,18 @@ export struct SettingsPanel {
       if (this.resumeNote) { this.note(this.resumeNote) }
     } else if (this.current() === '关于 DSH Linux') {
       this.item('DSH Linux', () => this.version)
-      this.note('基于 HarmoSail 和 DeepSeek Harness 的第三方客户端。')
+      this.note('基于 DeepSeek Harness 的第三方客户端，Linux 运行环境由鸿舟提供。')
+      Column({ space: 10 }) {
+        Text('鸿舟 HarmoSail').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
+        this.note('想在鸿蒙上使用完整的 Linux 桌面？鸿舟内置 Debian 13，支持多会话终端、SSH 和图形应用。')
+        Button('前往华为应用市场下载鸿舟').width('100%').height(44).fontSize(15)
+          .backgroundColor(this.p.accent).fontColor(this.p.onAccent)
+          .onClick(() => {
+            openHarmoSail(this.getUIContext().getHostContext() as common.UIAbilityContext).catch(() => {
+              this.getUIContext().getPromptAction().showToast({ message: '请在华为应用市场搜索「鸿舟」' });
+            });
+          })
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(16).backgroundColor(this.p.surface).borderRadius(18)
       this.row('隐私说明', '可撤回同意')
       this.row('开源许可', '')
     } else if (this.current() === '隐私说明') {

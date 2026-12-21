@@ -84,10 +84,14 @@ export function fileType(name: string): string {
   if (['zip', 'gz', 'tar', 'bz2', 'xz', 'zst', '7z', 'rar'].includes(ext)) return '压缩包';
   if (['m4a', 'mp3', 'wav', 'flac', 'ogg'].includes(ext)) return '音频';
   if (['mp4', 'mov', 'webm', 'mkv'].includes(ext)) return '视频';
-  if (['js', 'ts', 'ets', 'c', 'cpp', 'h', 'rs', 'go', 'sh', 'py', 'java', 'html', 'css'].includes(ext)) return '代码';
-  if (['md', 'txt', 'log', 'csv', 'json', 'yaml', 'yml', 'xml', 'toml'].includes(ext)) return '文本';
+  if (['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'vue', 'svelte', 'ets', 'c', 'cpp', 'h', 'rs', 'go', 'sh', 'py', 'java', 'html', 'css', 'scss', 'sql'].includes(ext)) return '代码';
+  if (['md', 'mdx', 'txt', 'log', 'csv', 'json', 'yaml', 'yml', 'xml', 'toml'].includes(ext)) return '文本';
   if (['pdf', 'doc', 'docx', 'xlsx', 'pptx'].includes(ext)) return '文档';
   return '文件';
+}
+
+export function fileSummary(count: number, total: number, query: string): string {
+  return query.trim() ? count + ' / ' + total + ' 项' : total + ' 项';
 }
 
 export function visibleFiles(files: FileEntry[], query: string, order: string): FileEntry[] {

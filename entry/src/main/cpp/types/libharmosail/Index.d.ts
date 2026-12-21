@@ -70,3 +70,5 @@ export const terminalReportLocation: (latitude: number, longitude: number, accur
 export const terminalSetCaptureAllowed: (enabled: boolean) => boolean;
 export const terminalSetSshForward: (enabled: boolean) => boolean;
 export const terminalSshAddresses: () => string;
+// (0, 0) lists TCP listeners. Returns host/guest pairs or a single negative error.
+export const terminalTcpPorts: (host: number, guest: number) => number[];

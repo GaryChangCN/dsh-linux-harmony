@@ -1,8 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { startupSteps, startupStep } from '../entry/src/main/ets/runtime/Startup.ts'
+import { startupSteps, startupStep, servicePhase, recoveryAction } from '../entry/src/main/ets/runtime/Startup.ts'
+import { NAV_SIZE, navX, navY, navFraction } from '../entry/src/main/ets/runtime/ChatNavigation.ts'
 import assert from 'node:assert/strict'
 import { splitTerminalLine, terminalInk } from '../entry/src/main/ets/input/TerminalLine.ts'
 import { visibleFiles, describePreview, fileType, fileSize, breadcrumbs, pathBar, gridColumns, childPath, parentPath, entryType, HOME, WORKSPACE } from '../entry/src/main/ets/runtime/FileView.ts'
+
+assert.equal(servicePhase('starting', 'failed'), 'failed')
+assert.equal(servicePhase('ready', 'failed'), 'interrupted')
+assert.equal(servicePhase('ready', 'stopping'), 'stopping')
+assert.equal(servicePhase('interrupted', 'starting'), 'starting')
+assert.equal(recoveryAction(false, false, 'interrupted', true), '重启 DSH 服务')
+assert.equal(recoveryAction(false, false, 'interrupted', false), '重新启动环境')
+
+for (const [width, height] of [[370, 738], [740, 320], [820, 1090], [120, 130], [32, 36]]) {
+  const left = navX(width, false)
+  const right = navX(width, true)
+  assert.equal(navX(width, true, -10000), left)
+  assert.equal(navX(width, false, 10000), right)
+  assert.ok(left >= 0 && right <= Math.max(0, width - NAV_SIZE))
+  const top = navY(height, 0.35, -10000)
+  const bottom = navY(height, 0.35, 10000)
+  assert.ok(top >= 0 && top <= bottom && bottom <= Math.max(0, height - NAV_SIZE))
+  for (const y of [top, bottom, navY(height, 0.35)]) {
+    assert.ok(Math.abs(navY(height, navFraction(height, y)) - y) < 0.001)
+  }
+}
+assert.equal(navY(738, 1) + NAV_SIZE, 738 - 144)
+assert.ok(navY(320, navFraction(738, navY(738, 1))) + NAV_SIZE <= 320)
 
 const plain = { text: 'hello', foreground: -1, background: -1, bold: false }
 const color = { text: 'world\nready\nuser', foreground: 0xabcdef, background: 0x123456, bold: true }
@@ -88,7 +112,6 @@ for (const path of ['', 'file', '../etc', '~/../etc', '/tmp/..', '~someone', '/e
 const { needsConfirmation } = await import('../entry/src/main/ets/input/TerminalLine.ts')
 assert.equal(needsConfirmation('uname -m'), false)
 for (const command of ['ls\n', 'ls\rwhoami', 'pwd\r\nls']) assert.equal(needsConfirmation(command), true)
-const { recoveryAction } = await import('../entry/src/main/ets/runtime/Startup.ts')
 assert.equal(recoveryAction(true, true, 'ready', true), '恢复 Linux')
 assert.equal(recoveryAction(false, true, 'ready', true), '重新加载页面')
 assert.equal(recoveryAction(false, false, 'stopped', true), '启动 DSH')
@@ -162,3 +185,52 @@ assert.equal(saveAppearance(context, 'mode', 'light'), true)
 assert.equal(disk.get('mode'), 'light')
 assert.equal(app.get('appPalette').dark, false)
 assert.equal(writes, 2)
+
+const { fileSummary } = await import('../entry/src/main/ets/runtime/FileView.ts')
+assert.equal(fileSummary(18, 18, '  '), '18 项')
+assert.equal(fileSummary(0, 18, 'test'), '0 / 18 项')
+assert.equal(fileSummary(5, 8192, '中文'), '5 / 8192 项')
+for (const file of ['App.tsx', 'main.jsx', 'Home.VUE', 'style.scss', 'page.svelte', 'server.mjs']) {
+  assert.equal(fileType(file), '代码')
+}
+
+// Only report the state of the local DSH composer. A tool row left in the
+// transcript after the turn closes must not keep the native UI busy.
+const { CHAT_ACTIVITY, activityLabel } = await import('../entry/src/main/ets/runtime/ChatActivity.ts')
+{
+  const messages = []
+  let change, tick, pending = false, running = false, tool = false
+  const top = {}
+  const environment = {
+    location: { origin: 'http://127.0.0.1:8080' }, window: top,
+    console: { info: msg => messages.push(msg) },
+    setTimeout: fn => { assert.equal(tick, undefined); tick = fn },
+    document: {
+      addEventListener: (type, fn) => { assert.equal(type, 'DOMContentLoaded'); fn() },
+      querySelector: selector => {
+        if (selector.includes('[data-approval-key]')) return pending
+        if (selector.includes('[data-chat-running]')) return running
+        if (selector.includes('[data-tool]')) return tool
+        assert.fail(selector)
+      }
+    },
+    MutationObserver: class {
+      constructor(fn) { change = fn }
+      observe() {}
+    }
+  }
+  top.top = top
+  runInNewContext(CHAT_ACTIVITY, { ...environment, window: { top } })
+  runInNewContext(CHAT_ACTIVITY, { ...environment, location: { origin: 'http://127.0.0.1:8765' } })
+  assert.deepEqual(messages, [])
+  runInNewContext(CHAT_ACTIVITY, environment)
+  const flush = () => { change(); change(); tick(); tick = undefined }
+  running = true; flush(); flush()
+  tool = true; flush()
+  pending = true; flush()
+  pending = false; flush()
+  running = false; flush()
+  assert.deepEqual(messages.map(activityLabel), ['', '生成中', '执行中', '待审批', '执行中', ''])
+  assert.equal(activityLabel('dsh:activity:approval:unknown'), '')
+  assert.doesNotMatch(CHAT_ACTIVITY, /textContent|innerText|innerHTML|getAttribute|\.click\(/)
+}

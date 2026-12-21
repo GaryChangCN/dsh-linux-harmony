@@ -7,6 +7,7 @@ import runpy
 import shutil
 import sys
 import tempfile
+import tarfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -16,6 +17,16 @@ import link
 KERNEL = 'fe61fdb134b185a392dc3267ddd1c707b3278bb143b7f653fa6680b8e18fbe42'
 ALPINE = 'f3f4bcb187ce510cfbb3e19262b4ff0bd3243ff59d09bc9424cb658e78b842d8'
 ALPINE_CRIU = '9e36b0d8bec257ef09cf6b7b89aedcaf8bb9cc9b1483b333acae968d2d1a8b2d'
+
+
+def beta_bwrap(package):
+    # Alpine v3.24/main/aarch64 bubblewrap-static-0.12.0-r0, verified against
+    # the distro key from the digest-pinned minirootfs. No setuid bit.
+    with tarfile.open(package, 'r:gz', ignore_zeros=True) as archive:
+        data = archive.extractfile('usr/bin/bwrap.static').read()
+    if hashlib.sha256(data).hexdigest() != '3d6a29d1e1dd6fa3bfe86e936529d2948bdd6e8c63249169bba3667a8c0eb495':
+        raise ValueError('Expected verified Alpine ARM64 bubblewrap-static 0.12.0-r0')
+    return data
 
 
 def relink(sdk, alpine, out, profile_check=False, beta=False):
@@ -38,7 +49,7 @@ def relink(sdk, alpine, out, profile_check=False, beta=False):
         raise ValueError('Unexpected overlay layout')
     files = {'reuse/' + name: (mode, (HERE / name).read_bytes())
              for name, mode in [('boot.py', 0o644), ('barrier.cjs', 0o644), ('bridge.py', 0o755)]}
-    for name in ('session_agent.py', 'dsh_service.py'):
+    for name in ('session_agent.py', 'dsh_service.py', 'preview.py', 'mobile.yml'):
         files[name] = (0o644, (ROOT / 'native/terminal' / name).read_bytes())
     early = runpy.run_path(str(HERE / 'early_init.py'))['build']
     files['checkpoint-init'] = (0o755, early(ROOT / 'rootfs/init'))
@@ -51,7 +62,7 @@ def relink(sdk, alpine, out, profile_check=False, beta=False):
         [ ! -e /newroot/var/lib/dsh-checkpoint ] || exit 1
         cp /checkpoint-init /newroot/sbin/init || exit 1
         cp /reuse/* /newroot/opt/checkpoint/ || exit 1
-        cp /session_agent.py /dsh_service.py /newroot/opt/dsh/ || exit 1
+        cp /session_agent.py /dsh_service.py /preview.py /mobile.yml /newroot/opt/dsh/ || exit 1
         echo ready >/state/reuse-installed || exit 1
     fi
 """
@@ -59,6 +70,8 @@ def relink(sdk, alpine, out, profile_check=False, beta=False):
         # Install only versioned system files, never a user directory. An
         # interrupted package update retries before the next switch_root.
         files['reuse/beta'] = (0o644, (image_id + '\n').encode())
+        files['koffi-musl.cjs'] = (0o644, (ROOT / 'dsh/koffi-musl.cjs').read_bytes())
+        files['bwrap'] = (0o755, beta_bwrap(ROOT / '.work/sandbox/bwrap.apk'))
         revision_files = hashlib.sha256()
         for name, (_, data) in sorted(files.items()):
             revision_files.update(name.encode() + b'\0' + hashlib.sha256(data).digest())
@@ -69,9 +82,11 @@ def relink(sdk, alpine, out, profile_check=False, beta=False):
     if [ ! -f /state/dsh-beta-version ] || [ "$(cat /beta-version)" != "$(cat /state/dsh-beta-version)" ]; then
         echo updating >/state/dsh-beta-version || exit 1
         sync
-        for src in /reuse/* /session_agent.py /dsh_service.py /checkpoint-init; do
+        for src in /reuse/* /session_agent.py /dsh_service.py /preview.py /mobile.yml /checkpoint-init /koffi-musl.cjs /bwrap; do
             case "$src" in
                 /reuse/*) dst=/newroot/opt/checkpoint/${src##*/} ;;
+                /koffi-musl.cjs) dst=/newroot/opt/dsh/node_modules/@koromix/koffi-linux-arm64/index.js ;;
+                /bwrap) dst=/newroot/usr/bin/bwrap ;;
                 /checkpoint-init) dst=/newroot/sbin/init ;;
                 *) dst=/newroot/opt/dsh/${src##*/} ;;
             esac

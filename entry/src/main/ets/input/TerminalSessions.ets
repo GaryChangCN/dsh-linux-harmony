@@ -49,6 +49,7 @@ export interface BrokerEvent {
   seq?: number;
 }
 export interface BrokerCommand {
+  ports?: number[];
   path?: string;
   hidden?: boolean;
   name?: string;
@@ -72,6 +73,26 @@ export class TerminalSessions {
   private pendingSeq: number = 0;
   private complete: (event: BrokerEvent) => void = () => {};
   private waiting: boolean = false;
+
+  private previewSeq: number = 0;
+  private previews: Map<number, (ok: boolean) => void> = new Map();
+
+  syncPreviewPorts(ports: number[]): Promise<boolean> {
+    if (!this.ready) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const seq = ++this.previewSeq;
+      const timer = setTimeout(() => {
+        this.previews.delete(seq);
+        resolve(false);
+      }, 5000);
+      this.previews.set(seq, (ok: boolean) => {
+        clearTimeout(timer);
+        this.previews.delete(seq);
+        resolve(ok);
+      });
+      this.enqueue({ op: 'preview_ports', id: '0', ports: ports, seq: seq });
+    });
+  }
 
   service(op: string): void {
     if (this.ready) this.enqueue({ op: op, id: 'dsh' });
@@ -217,6 +238,8 @@ export class TerminalSessions {
   private event(event: BrokerEvent): void {
     if (event.kind === 'dsh') {
       this.onService(event);
+    } else if (event.kind === 'preview_ports' && event.seq !== undefined) {
+      this.previews.get(event.seq)?.(!event.message);
     } else if (event.kind === 'file') {
       if (this.waiting && event.seq === this.pendingSeq) this.complete(event);
     } else if (event.kind === 'system_info' && event.info) {

@@ -93,6 +93,7 @@ class DshService:
                 self.patch = tempfile.NamedTemporaryFile(mode='w', suffix='.yml')
                 self.patch.write('- id: workspace-controller\n  config:\n    documentsDirectory: ' +
                                  json.dumps(str(self.documents)) + '\n')
+                self.patch.write(Path(__file__).with_name('mobile.yml').read_text())
                 self.patch.flush()
                 cmd = COMMAND[:2] + ['--patch', self.patch.name] + COMMAND[2:]
             self.process = subprocess.Popen(cmd, cwd=self.root, stdin=subprocess.DEVNULL,

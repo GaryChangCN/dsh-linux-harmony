@@ -172,13 +172,14 @@ jobs:
               variants+=(--checkpoint-profile)
             fi
           elif [[ "${{ inputs.compare_cache }}" == true ]]; then
-            python3 third_party/HarmoSail/scripts/link-uml-target.py "$u/artifact/full/sdk" "$lib"
+            python3 scripts/engine.py --stock-cache "$u/artifact/full/sdk" "$lib"
             wide="$RUNNER_TEMP/wide/libharmosail_linux.so"
             python3 scripts/engine.py "$u/artifact/full/sdk" "$wide"
             variants+=("$wide")
           else
             python3 scripts/engine.py "$u/artifact/full/sdk" "$lib"
           fi
+          python3 tests/ports-smoke.py "$RUNNER_TEMP/guest/libharmosail_net.so"
           python3 tests/guest-smoke.py "$u/run-full" "$lib" "$RUNNER_TEMP/image/alpine.erofs" "$RUNNER_TEMP/private/timings.json" "${variants[@]}"
       - name: Seal startup measurements
         if: always() && (inputs.component == 'all' || inputs.component == 'web')

@@ -216,8 +216,8 @@ class Runtime(unittest.TestCase):
         with subprocess.Popen([sys.executable, '-u', ROOT/'native/terminal/session_agent.py'], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, bufsize=0, cwd=self.home,
                               env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/sh'}) as proc:
-            def receive():
-                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+            def receive(timeout=5):
+                self.assertTrue(select.select([proc.stdout], [], [], timeout)[0])
                 row = proc.stdout.readline()
                 self.assertTrue(row.startswith(b'\x1eHS1 '))
                 return json.loads(row[5:])
@@ -225,8 +225,11 @@ class Runtime(unittest.TestCase):
                 proc.stdin.write(json.dumps(req).encode()+b'\n')
             def expect(ident, kind, text=b''):
                 seen = b''
-                for _ in range(32):
-                    event = receive()
+                # PTY echo can deliver a long command one character per event.
+                # Bound the wait by time, independently of how reads are split.
+                deadline = time.monotonic() + 5
+                while (remaining := deadline - time.monotonic()) > 0:
+                    event = receive(remaining)
                     self.assertNotEqual(event['kind'], 'error')
                     if event['id'] != ident or event['kind'] != kind:
                         continue

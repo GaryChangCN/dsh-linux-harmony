@@ -18,6 +18,7 @@ gate = Path('/run/checkpoint-release')
 route = Path('/run/checkpoint-web')
 tool = '/opt/checkpoint/criu'
 beta = Path(__file__).with_name('beta').is_file()
+mobile_profile = Path('/opt/dsh/mobile.yml')
 profile_check = Path(__file__).with_name('profile-check.cjs').is_file()
 started = time.monotonic()
 
@@ -203,6 +204,7 @@ def binding():
         digest.update(path.read_bytes())
     if beta:
         digest.update(Path(__file__).with_name('beta').read_bytes())
+        digest.update(mobile_profile.read_bytes())
     return digest.hexdigest()
 
 
@@ -416,6 +418,8 @@ def workspace_patch():
     patch = result.parent / 'checkpoint-workspace.yml'
     with patch.open('x') as out:
         out.write('- id: workspace-controller\n  config:\n    documentsDirectory: /home/dsh/Documents\n')
+        if beta:
+            out.write(mobile_profile.read_text())
     patch.chmod(0o644)
     return patch
 

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import { WEB_ORIGIN, LOGIN_POPUP, isLoginLink, isExternalLink, LoginHandoff } from '../runtime/BrowserLinks';
+import { WEB_ORIGIN, LOGIN_POPUP, TAKE_LINK, isLoginLink, isExternalLink, browserDestination } from '../runtime/BrowserLinks';
+import { CHAT_ACTIVITY, activityLabel } from '../runtime/ChatActivity';
+import { launchBrowser } from '../runtime/ExternalApps';
+import { BrowserSession, MiniBrowser } from '../components/MiniBrowser';
+import { PortRule, portRules, portError, localPort, previewLink } from '../runtime/Ports';
 import { NetworkMonitor } from '../runtime/NetworkMonitor';
-import { startupSteps, startupStep, recoveryAction } from '../runtime/Startup';
+import { startupSteps, startupStep, recoveryAction, servicePhase } from '../runtime/Startup';
 import { SleepRequest, resumeProbe } from '../runtime/LinuxSleep';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -18,13 +22,14 @@ import { WorkspacePane } from '../components/WorkspacePane';
 import { FilePreview, Folder, emptyFolder } from '../runtime/FileView';
 import { Workspace } from '../runtime/Workspace';
 import { SettingsPanel } from '../components/SettingsPanel';
-import { CompactNavigation, DESTINATIONS, FLOATING_TABS, NavigationBar, TAB_HEIGHT, TAB_INSET } from '../components/NavigationBar';
+import { AI_NOTICE, ChatNavigation, CompactNavigation, DESTINATIONS, FLOATING_TABS, NavigationBar, TAB_HEIGHT, TAB_INSET } from '../components/NavigationBar';
 import { TerminalPane } from '../components/TerminalPane';
 import { savePrivacyConsent } from '../privacy/PrivacyPolicy';
 
 PersistentStorage.persistProp<number>('dshMemory', 1536);
 PersistentStorage.persistProp<number>('dshCpus', 0);
 PersistentStorage.persistProp<number>('terminalFontSize', 14);
+PersistentStorage.persistProp<boolean>('systemBrowser', false);
 const ORIGIN = WEB_ORIGIN + '/';
 let engineStarted = false;
 
@@ -45,7 +50,8 @@ struct Index {
   @State @Watch('tabChanged') tab: number = 0;
   @StorageLink('umlForeground') @Watch('foregroundChanged') foreground: boolean = true;
   @State @Watch('updateFrame') webMode: string = 'system';
-  @State loginNotice: string = '';
+  @StorageLink('systemBrowser') systemBrowser: boolean = false;
+  @State private browser: BrowserSession | undefined = undefined;
   @State offline: boolean = false;
   @State offlineLogin: boolean = false;
   @State offlineDismissed: boolean = false;
@@ -56,8 +62,7 @@ struct Index {
       this.offlineLogin = false;
     }
   });
-  private login: LoginHandoff = new LoginHandoff();
-  private loginTimer: number = -1;
+  private linkRequest: number = 0;
   @State phase: string = 'disk';
   @State detail: string = '';
   @State launch: string = '';
@@ -65,6 +70,7 @@ struct Index {
   @State waitSeconds: number = 0;
   private pageStarted: number = 0;
   @State loadingPage: boolean = false;
+  @State ports: PortRule[] = [];
   @State online: boolean = false;
   @State @Watch('updateFrame') lowSpace: boolean = false;
   @State info: LinuxInfo | undefined = undefined;
@@ -82,6 +88,11 @@ struct Index {
   @State terminalName: string = '';
   @State unread: boolean = false;
   @State drawer: boolean = false;
+  @State navigationOpen: boolean = false;
+  @State activity: string = '';
+  @State chatWidth: number = 0;
+  @State chatHeight: number = 0;
+  private noticeShown: boolean = false;
   @State trail: string[] = ['设置'];
   @State wide: boolean = false;
   @State notices: string[] = [];
@@ -167,6 +178,7 @@ struct Index {
   aboutToDisappear(): void {
     this.network.stop();
     this.cancelSleep();
+    this.browser = undefined;
     this.clearLogin();
     AppStorage.setOrCreate<string>('chatFrameMode', 'system');
     this.ticket++;
@@ -175,7 +187,12 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.browser) {
+      if (!this.browser.back()) this.dismissBrowser(this.browser);
+      return true;
+    }
     if (this.suspending) { this.cancelSleep(); return true; }
+    if (this.navigationOpen) { this.navigationOpen = false; return true; }
     if (this.drawer) { this.drawer = false; return true; }
     if (this.tab === 3 && this.trail.length > 1) { this.trail.pop(); return true; }
     if (this.tab === 1) {
@@ -266,6 +283,7 @@ struct Index {
     this.cancelSleep();
     this.drawer = false;
     this.online = false;
+    this.ports = [];
     this.lowSpace = false;
     this.clearLogin();
     this.webMode = 'system';
@@ -302,6 +320,7 @@ struct Index {
       this.linuxMs = elapsedMs() - this.milestone;
       this.milestone = elapsedMs();
       this.online = true;
+      this.ports = portRules(guest.terminalTcpPorts(0, 0));
       this.phase = 'starting';
       if (this.tab === 3) this.sessions.requestSystemInfo();
       if (this.tab === 2) this.sessions.ensureShell();
@@ -313,9 +332,10 @@ struct Index {
   }
 
   private serviceChanged(event: BrokerEvent): void {
+    this.activity = '';
     this.clearLogin();
     this.webMode = 'system';
-    this.phase = event.phase ?? 'failed';
+    this.phase = servicePhase(this.phase, event.phase ?? 'failed');
     this.resumeNote = '';
     this.cancelSleep();
     if (this.phase === 'starting') {
@@ -328,6 +348,13 @@ struct Index {
     this.webError = false;
     const url = event.url ?? '';
     this.launch = this.phase === 'ready' && /^http:\/\/127\.0\.0\.1:8080\/\?token=[A-Za-z0-9_-]+$/.test(url) ? url : '';
+    const mappingError = this.launch ? this.updatePorts(8080, 8080) : '';
+    if (mappingError) {
+      // Do not send the launch token to another app occupying the host port.
+      this.launch = '';
+      this.phase = 'failed';
+      this.detail = '无法映射本机 8080 端口。' + mappingError;
+    }
     this.pageStarted = elapsedMs();
     this.waitSeconds = 0;
     this.loadingPage = !!this.launch;
@@ -361,6 +388,7 @@ struct Index {
       case 'starting': return '正在启动 DSH 服务';
       case 'stopping': return '正在停止服务';
       case 'stopped': return 'DSH 已停止';
+      case 'interrupted': return 'DSH 服务意外退出';
       case 'failed': return this.online ? 'DSH 服务未能启动' : '环境启动失败';
       case 'missing': return '缺少 Linux 运行时';
       default: return '运行中';
@@ -368,24 +396,20 @@ struct Index {
   }
 
   private clearLogin(): void {
-    if (this.loginTimer >= 0) clearTimeout(this.loginTimer);
-    this.loginTimer = -1;
-    this.login.reset();
-    this.loginNotice = '';
+    this.linkRequest++;
     this.offlineLogin = false;
+    if (this.browser?.login) this.browser = undefined;
+  }
+
+  private dismissBrowser(session: BrowserSession): void {
+    if (session !== this.browser) return;
+    this.browser = undefined;
+    if (session.login) this.clearLogin();
   }
 
   private foregroundChanged(): void {
-    if (!this.foreground) {
-      this.network.stop();
-      return;
-    }
-    this.network.start();
-    if (this.loginNotice === 'browser') {
-      // Returning from a browser is not proof that authorization succeeded.
-      this.clearLogin();
-      this.tab = 0;
-    }
+    if (this.foreground) this.network.start();
+    else this.network.stop();
   }
 
   private async recheckNetwork(): Promise<void> {
@@ -394,29 +418,92 @@ struct Index {
     else if (available) this.toast('已检测到网络，请重试之前的操作');
   }
 
-  private retryLogin(): void {
-    const link = this.login.takeRetry(elapsedMs());
-    this.clearLogin();
-    if (link) this.openBrowser(link, false);
-    else this.toast('请在对话页重新发起登录');
+  private updatePorts(host: number, target: number): string {
+    const values = guest.terminalTcpPorts(host, target);
+    if (values[0] < 0) return portError(values[0]);
+    this.ports = portRules(values);
+    if (host !== 8080) this.syncPreviewPorts();
+    return '';
   }
 
-  private async openBrowser(link: string, userGesture: boolean): Promise<void> {
-    const login = isLoginLink(link);
-    if (!login && !(userGesture && isExternalLink(link))) return;
-    if (login) {
-      this.clearLogin();
-      this.loginNotice = 'browser';
-      this.loginTimer = setTimeout(() => this.clearLogin(), 60000);
-    }
-    const attempt = login ? this.login.begin(link, elapsedMs()) : -1;
+  private syncPreviewPorts(): Promise<boolean> {
+    return this.sessions.syncPreviewPorts(this.ports.filter((rule: PortRule) =>
+      rule.guest >= 1024 && rule.guest !== 8080).map((rule: PortRule) => rule.guest));
+  }
+
+  private async previewPage(link: string): Promise<void> {
+    const channel = this.sessions;
+    const tab = this.tab;
+    const rule = this.ports.find((item: PortRule) => item.host === localPort(link));
+    if (!rule || rule.host === 8080) return;
+    // A loopback-only process may have started after the mapping was added.
+    const ok = await this.syncPreviewPorts();
+    if (channel !== this.sessions || tab !== this.tab || !this.foreground || this.browser ||
+      !this.ports.some((item: PortRule) => item.host === rule.host && item.guest === rule.guest)) return;
+    if (!ok) this.toast('Linux 本机转发未就绪，正在尝试直连');
+    this.presentPage(link);
+  }
+
+  private async takeLink(): Promise<void> {
+    const launch = this.launch;
+    const request = ++this.linkRequest;
     try {
-      await this.context().openLink(link, { appLinkingOnly: false });
-      if (login) this.login.finish(attempt, true);
+      const raw = await this.web.runJavaScript(TAKE_LINK);
+      if (!launch || this.launch !== launch || request !== this.linkRequest || this.tab !== 0 || !this.foreground) return;
+      const link = raw.startsWith('"') ? JSON.parse(raw) as string : raw;
+      if (link) this.openBrowser(link, true);
     } catch (_) {
-      if (!login) this.toast('无法打开链接，请检查默认浏览器设置');
-      else if (this.login.finish(attempt, false)) this.loginNotice = 'failed';
+      if (request === this.linkRequest) this.toast('无法读取链接，请重新点击');
     }
+  }
+
+  private confirmPreview(link: string, port: number): void {
+    if (port < 1024 || this.ports.some((item: PortRule) => item.host === port)) {
+      this.toast('请在「设置 → 端口映射」为 Linux 端口 ' + port + ' 指定其他手机端口');
+      return;
+    }
+    const launch = this.launch;
+    this.getUIContext().showAlertDialog({
+      title: '映射端口 ' + port + ' 并打开网页？',
+      message: '本机其他应用也能访问这个 Linux 服务，包括仅监听 127.0.0.1 的服务。可在设置中关闭映射。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '映射并打开', action: () => {
+        if (!launch || launch !== this.launch || !this.online || this.lowSpace) return;
+        const error = this.updatePorts(port, port);
+        if (error) this.toast(error);
+        else this.openBrowser(link, true);
+      } }
+    });
+  }
+
+  private openBrowser(link: string, userGesture: boolean): void {
+    if (this.browser || !this.foreground || this.tab !== 0 || !this.launch) return;
+    if (!isLoginLink(link)) {
+      if (!userGesture) return;
+      const port = localPort(link);
+      if (port) {
+        const preview = previewLink(link, this.ports);
+        if (!preview) return this.confirmPreview(link, port);
+        this.previewPage(preview);
+        return;
+      } else if (!isExternalLink(link)) return;
+    }
+    this.presentPage(link);
+  }
+
+  private presentPage(link: string): void {
+    if (!this.foreground || this.browser) return;
+    const route = browserDestination(link, this.systemBrowser);
+    if (route === 'blocked') return;
+    if (route === 'system') {
+      this.openExternal(link);
+      return;
+    }
+    this.browser = new BrowserSession(link);
+  }
+
+  private openExternal(link: string): void {
+    launchBrowser(this.context(), link).catch(() => this.toast('无法打开链接，请检查默认浏览器设置'));
   }
 
   private async attach(result: FileSelectorResult): Promise<void> {
@@ -505,6 +592,7 @@ struct Index {
   }
 
   private tabChanged(): void {
+    this.navigationOpen = false;
     this.updateFrame();
     const tab = this.tab;
     if (!this.online || this.lowSpace) return;
@@ -615,31 +703,17 @@ struct Index {
       .enabled(enabled).onClick(run)
   }
 
-  private connectionText(): string {
-    if (this.offline) return this.offlineLogin ? '请联网后重新登录' : '离线时可用文件和终端';
-    if (this.loginNotice === 'failed') return '无法打开浏览器，请检查默认浏览器设置。';
-    return '请在系统浏览器完成授权，再返回对话页。';
-  }
-
   @Builder
   connectionBar() {
     Row({ space: 6 }) {
-      Text(this.connectionText())
+      Text(this.offlineLogin ? '请联网后重新登录' : '离线时可用文件和终端')
         .fontSize(14).fontColor(this.frame().foreground).layoutWeight(1)
-      if (this.offline) {
-        Button('重新检测').fontSize(14).height(40).backgroundColor(this.frame().raised).fontColor(this.frame().accent)
-          .onClick(() => this.recheckNetwork())
-      } else if (this.loginNotice === 'failed') {
-        Button('重试').fontSize(14).height(40).backgroundColor(this.frame().accent).fontColor(this.frame().onAccent)
-          .onClick(() => this.retryLogin())
-      }
+      Button('重新检测').fontSize(14).height(40).backgroundColor(this.frame().raised).fontColor(this.frame().accent)
+        .onClick(() => this.recheckNetwork())
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.frame().secondary])
       }.width(40).height(40).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText(this.offline ? '关闭网络提示' : '关闭登录提示').onClick(() => {
-          if (this.offline) this.offlineDismissed = true;
-          this.clearLogin();
-        })
+        .accessibilityText('关闭网络提示').onClick(() => { this.offlineDismissed = true; })
     }.width('100%').padding({ left: 14, right: 4, top: 6, bottom: 6 }).backgroundColor(this.frame().surface)
   }
 
@@ -647,6 +721,7 @@ struct Index {
     if (this.lowSpace) return 'Linux 已暂停。请腾出至少 1.5 GiB 可用空间后恢复。';
     if (this.webError) return '重新加载不会停止终端或正在运行的任务。';
     if (this.phase === 'stopped') return '启动服务后可继续对话。文件和终端仍可使用。';
+    if (this.phase === 'interrupted') return '本次回复可能未完成。请重启服务后检查对话记录，确认是否需要重新发送。文件和终端仍可使用。';
     if (/[一-龥]/.test(this.detail) && !/https?:|token=|\/data\//i.test(this.detail)) return this.detail;
     return this.online ? '请重试启动服务。文件和终端仍可使用。' : '请检查手机存储空间，再重新启动环境。';
   }
@@ -658,7 +733,8 @@ struct Index {
         Image($r('app.media.mark')).width(48).height(48).fillColor(this.p.accent).accessibilityLevel('no')
         Text(this.title()).fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.p.foreground)
           .textAlign(TextAlign.Center)
-        if (this.lowSpace || this.webError || this.phase === 'failed' || this.phase === 'stopped' || this.phase === 'missing') {
+        if (this.lowSpace || this.webError || this.phase === 'failed' || this.phase === 'interrupted' ||
+          this.phase === 'stopped' || this.phase === 'missing') {
           Text(this.problem()).fontSize(15).lineHeight(23).textAlign(TextAlign.Center).fontColor(this.p.secondary)
           if (this.phase !== 'missing' || this.lowSpace) {
             Button(recoveryAction(this.lowSpace, this.webError, this.phase, this.online))
@@ -717,9 +793,18 @@ struct Index {
         .backgroundColor(this.frame().background)
         .javaScriptAccess(true).domStorageAccess(true).fileAccess(false)
         .darkMode(this.p.dark ? WebDarkMode.On : WebDarkMode.Off).forceDarkAccess(false).multiWindowAccess(true)
-        .javaScriptOnDocumentStart([{ script: LOGIN_POPUP + THEME_OBSERVER, scriptRules: [WEB_ORIGIN] }])
+        .javaScriptOnDocumentStart([{ script: LOGIN_POPUP + THEME_OBSERVER + CHAT_ACTIVITY, scriptRules: [WEB_ORIGIN] }])
         .onConsole((event) => {
           const message = event.message.getMessage();
+          const activity = activityLabel(message);
+          if (activity || message === 'dsh:activity:idle') {
+            this.activity = activity;
+            return true;
+          }
+          if (message === 'dsh:browser:open') {
+            this.takeLink();
+            return true;
+          }
           if (message === 'dsh:popup:begin') {
             this.clearLogin();
             this.offlineDismissed = false;
@@ -728,7 +813,7 @@ struct Index {
             return true;
           }
           if (message === 'dsh:popup:close') {
-            if (this.loginNotice) this.clearLogin();
+            this.clearLogin();
             return true;
           }
           if (message === 'dsh:theme:reverted') {
@@ -766,6 +851,10 @@ struct Index {
         .onPageEnd((e) => {
           if (!this.launch || this.webError || !e.url.startsWith(ORIGIN) || e.url.includes('token=')) return;
           this.loadingPage = false;
+          if (!this.noticeShown && this.tab === 0 && this.foreground) {
+            this.noticeShown = true;
+            this.toast(AI_NOTICE);
+          }
           if (!this.pageMs) {
             const end = elapsedMs();
             this.pageMs = end - this.milestone;
@@ -784,6 +873,8 @@ struct Index {
   @Builder
   settingsPanel() {
     SettingsPanel({
+      openPreview: (link: string) => { this.previewPage(link); },
+      ports: this.ports, updatePorts: (host: number, target: number) => this.updatePorts(host, target),
       trail: $trail, notices: this.notices, online: this.online && !this.lowSpace,
       status: this.title(), healthy: this.phase === 'ready' && !this.webError && !this.lowSpace && !this.loadingPage,
       phase: this.phase, info: this.info, resumeNote: this.resumeNote,
@@ -800,6 +891,14 @@ struct Index {
     return this.keyboard ? 0 : TAB_INSET;
   }
 
+  private chatReady(): boolean {
+    return !!this.launch && !this.loadingPage && !this.webError && !this.lowSpace;
+  }
+
+  private showTabBar(): boolean {
+    return !this.keyboard && (this.tab !== 0 || !this.chatReady());
+  }
+
   private tabStyle(index: number): BottomTabBarStyle {
     const item = DESTINATIONS[index];
     const colors = this.frame();
@@ -807,7 +906,7 @@ struct Index {
       normal: new SymbolGlyphModifier(item.icon).fontColor([colors.secondary]),
       selected: new SymbolGlyphModifier(item.selected).fontColor([colors.accent])
     };
-    return BottomTabBarStyle.of(symbol, item.title).labelStyle({
+    return BottomTabBarStyle.of(symbol, index === 0 && this.chatReady() && this.activity ? this.activity : item.title).labelStyle({
       selectedColor: colors.accent, unselectedColor: colors.secondary
     });
   }
@@ -818,11 +917,14 @@ struct Index {
       TabContent() {
         Column() {
           Stack() { this.conversation() }.width('100%').layoutWeight(1)
-          if ((this.loginNotice || (this.offline && !this.offlineDismissed)) && this.launch &&
-            !this.loadingPage && !this.webError && !this.lowSpace) {
+            .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+              this.chatWidth = Number(size.width);
+              this.chatHeight = Number(size.height);
+            })
+          if (this.chatReady() && this.offline && !this.offlineDismissed) {
             this.connectionBar()
           }
-        }.width('100%').height('100%').padding({ bottom: this.bottomInset() })
+        }.width('100%').height('100%').padding({ bottom: this.chatReady() ? 0 : this.bottomInset() })
           .backgroundColor(this.frame().background)
       }.tabBar(this.tabStyle(0))
       TabContent() {
@@ -832,7 +934,7 @@ struct Index {
           WorkspacePane({
             folder: $folder, query: $query, details: $fileDetails, hint: this.fileHint,
             busy: this.busy, operation: this.operation, inset: this.bottomInset(),
-            progress: this.progress, wide: this.wide,
+            progress: this.progress, wide: this.wide, notify: (message: string) => this.toast(message),
             browse: (path: string, hidden: boolean) => this.listFiles(path, hidden),
             transfer: (name: string) => this.transfer(name), preview: (name: string) => this.preview(name)
           })
@@ -850,8 +952,8 @@ struct Index {
         this.settingsPanel()
       }.tabBar(this.tabStyle(3))
     }.width('100%').height('100%').backgroundColor(this.frame().background)
-      .scrollable(false).animationDuration(0).attributeModifier(this.keyboard ? this.hiddenBar : this.bar)
-      .barHeight(this.keyboard || !FLOATING_TABS ? 0 : TAB_HEIGHT, true)
+      .scrollable(false).animationDuration(0).attributeModifier(this.showTabBar() ? this.bar : this.hiddenBar)
+      .barHeight(this.showTabBar() && FLOATING_TABS ? TAB_HEIGHT : 0, true)
       .onChange((index: number) => { this.tab = index; })
       .onSizeChange((_old: SizeOptions, next: SizeOptions) => { this.wide = Number(next.width) >= 600; })
   }
@@ -861,9 +963,26 @@ struct Index {
       Column().width('100%').height('100%').backgroundColor(this.frame().background)
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-      this.mainView()
-      if (!FLOATING_TABS && !this.keyboard) {
-        CompactNavigation({ tab: $tab, p: this.frame() })
+      Column() {
+        if (this.tab !== 0 && this.chatReady() && this.activity === '待审批') {
+          Button('对话正在等待审批  ·  返回查看').height(40).width('100%')
+            .borderRadius(0).fontSize(14).fontColor(this.p.warning).backgroundColor(this.p.surface)
+            .onClick(() => { this.tab = 0; })
+        }
+        Stack() { this.mainView() }.width('100%').layoutWeight(1)
+      }.width('100%').height('100%')
+      if (this.tab === 0 && this.chatReady() && !this.keyboard && !this.browser && !this.suspending) {
+        ChatNavigation({ activity: this.activity, tab: $tab, expanded: $navigationOpen, p: this.frame(), w: this.chatWidth, h: this.chatHeight })
+      }
+      if (!FLOATING_TABS && this.showTabBar()) {
+        CompactNavigation({ activity: this.chatReady() ? this.activity : '', tab: $tab, p: this.frame() })
+      }
+      if (this.browser) {
+        MiniBrowser({
+          session: this.browser,
+          dismiss: (session: BrowserSession) => this.dismissBrowser(session),
+          external: (link: string) => this.openExternal(link)
+        })
       }
       if (this.suspending) {
         Column({ space: 16 }) {

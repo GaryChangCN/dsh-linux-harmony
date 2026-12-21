@@ -22,11 +22,24 @@ get_target_property(sources harmosail_runtime SOURCES)
 list(REMOVE_ITEM sources runtime/uml_terminal.cpp)
 set_property(TARGET harmosail_runtime PROPERTY SOURCES "${sources}" "${generated}")
 target_compile_options(harmosail_zstd PRIVATE -O3)
-add_library(harmosail SHARED "${bridge}/bridge.cpp" "${bridge}/uml_bridge.cpp"
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bridge}/bridge.cpp")
+file(READ "${bridge}/bridge.cpp" init)
+string(REPLACE "registerTerminal(env, exports);" "registerTerminal(env, exports); registerPorts(env, exports);" init "${init}")
+if(NOT init MATCHES "registerPorts")
+    message(FATAL_ERROR "Recheck the HarmoSail N-API registration")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/bridge.cpp" "#include <napi/native_api.h>\nvoid registerPorts(napi_env, napi_value);\n${init}")
+add_library(harmosail SHARED "${CMAKE_CURRENT_BINARY_DIR}/bridge.cpp" ports.cpp "${bridge}/uml_bridge.cpp"
     "${bridge}/terminal_bridge.cpp" "${hs}/native/graphics/guest_frame_surface.cpp")
 target_include_directories(harmosail PRIVATE "${hs}/native/graphics")
 target_link_libraries(harmosail PRIVATE harmosail_runtime harmosail_console libace_napi.z.so libnative_window.so)
 file(GLOB native_linux CONFIGURE_DEPENDS "${root}/entry/libs/arm64-v8a/libharmosail_linux.so")
 if(native_linux)
     target_compile_definitions(harmosail PRIVATE HARMOSAIL_NATIVE_LINUX=1)
+    # Resolve the port API at link time, using the same provider as UML.
+    # Hvigor already packages entry/libs. An absolute .so link would also
+    # stage a stale second copy in the following check-only build.
+    target_link_directories(harmosail PRIVATE "${root}/entry/libs/arm64-v8a")
+    target_link_libraries(harmosail PRIVATE harmosail_net)
+    set_property(TARGET harmosail APPEND PROPERTY LINK_DEPENDS "${root}/entry/libs/arm64-v8a/libharmosail_net.so")
 endif()

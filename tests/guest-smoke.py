@@ -121,6 +121,26 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
             send('write', data=base64.b64encode(script.encode()).decode())
             return wait('output', seconds, b'UML_PASS')
 
+        def check_sandbox():
+            # Mirror DSH's probe and workspace-write mounts as the console user.
+            # Both directories start writable, so an outside failure tests the fence.
+            prefix = 'bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent'
+            command('test "$(id -u)" != 0 && ' + prefix + ' -- true')
+            script = """(
+                d=$(mktemp -d "$HOME/.sandbox.XXXXXX") || exit 1;
+                trap 'rm -rf "$d"' EXIT;
+                mkdir "$d/work" && touch "$d/control" &&
+                {prefix} --tmpfs /tmp --bind "$d/work" "$d/work" -- /bin/sh -c
+                'echo pass > "$1/work/file" && ! touch "$1/out" 2>/dev/null' probe "$d" &&
+                test "$(cat "$d/work/file")" = pass && test ! -e "$d/out"
+            )"""
+            command(' '.join(script.format(prefix=prefix).split()))
+
+        def check_koffi():
+            # Exercise the public loader and native call used by Linux subprocess
+            # support. A Web listener alone never loads the optional binding.
+            command("""(cd /opt/dsh && node -e 'const k=require("koffi"); if (k.load(null).func("int getpid()")() !== process.pid) process.exit(1)')""")
+
         def checkpoint_status(name, saving):
             data = command(f'f=/run/checkpoint-{name}; '
                            "until grep -Eq ' (done|failure .*|unsupported layout)$' \"$f\" 2>/dev/null; "
@@ -165,6 +185,8 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
                 send('open')
                 wait('opened', 30)
                 if beta:
+                    check_koffi()
+                    check_sandbox()
                     # This fresh CI disk never contains an account or a model
                     # secret. Only the guest's own local listener is contacted.
                     command('test -f /opt/checkpoint/beta && test ! -e /opt/checkpoint/profile-check.cjs')
@@ -205,6 +227,8 @@ def boot(runner, library, disk, sample, timings, checkpoint=False, phase=0, next
             assert 'Alpine' in info['distribution'] and info['architecture'] == 'aarch64'
             send('open')
             wait('opened', 30)
+            check_koffi()
+            check_sandbox()
             command('test "$(id -u)" != 0')
             # Use a synthetic directory outside the default workspace. A second
             # boot of the same overlay must see the first boot's exact bytes.

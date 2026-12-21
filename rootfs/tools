@@ -1,7 +1,7 @@
 #!/bin/sh
 # Exercise the actual Alpine binaries without contacting external services.
 set -eu
-for cmd in bash cat ls cp mv rm chmod env mkdir head tail sort uniq wc cut tr git curl wget ssh scp ssh-keygen \
+for cmd in bwrap bash cat ls cp mv rm chmod env mkdir head tail sort uniq wc cut tr git curl wget ssh scp ssh-keygen \
     jq rg grep sed awk find xargs diff patch tar unzip zip gzip xz zstd file less nano make openssl python3 pip3 node npm; do
     path=$(command -v "$cmd")
     case "$path" in

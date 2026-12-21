@@ -30,12 +30,22 @@ class Beta(unittest.TestCase):
         self.boot.route.mkdir()
         self.boot.gate = self.root/'gate'
         self.boot.beta = True
+        self.boot.mobile_profile = Path(__file__).resolve().parents[1]/'native/terminal/mobile.yml'
         self.boot.profile_check = False
         self.bridge.status = str(self.boot.result)
         self.home = self.root/'home'
         self.home.mkdir()
         self.image = self.root/'template'
         self.image.mkdir()
+
+    def test_beta_web_and_cold_restart_share_mobile_profile(self):
+        patch_file = self.boot.workspace_patch()
+        text = patch_file.read_text()
+        self.assertIn('documentsDirectory: /home/dsh/Documents', text)
+        self.assertEqual(text.count('- id: system-prompt'), 1)
+        self.assertIn('personaSuffix:', text)
+        self.assertNotIn('danger-full-access', text)
+        self.assertNotIn('sandbox_permissions', text)
 
     def test_corrupt_snapshot_requests_cold_without_altering_data(self):
         for name in ('.credentials.yaml', 'settings', 'chat', 'workspace'):

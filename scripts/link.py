@@ -33,10 +33,11 @@ def link(sdk, alpine, output, wide=True, *, checkpoint_revision=None, checkpoint
     for name in ('HARMOSAIL_COMPLETE_BACKEND', 'HARMOSAIL_VIRGL_PREFIX', 'HARMOSAIL_AOT_BENCH_TOGGLE'):
         env.pop(name, None)
     output.mkdir(parents=True, exist_ok=True)
-    linker = Path(__file__).with_name('engine.py') if wide else HS/'scripts/link-uml-target.py'
-    subprocess.run([sys.executable, linker, sdk, output/'libharmosail_linux.so',
+    linker = Path(__file__).with_name('engine.py')
+    subprocess.run([sys.executable, linker, *([] if wide else ['--stock-cache']), sdk, output/'libharmosail_linux.so',
                     '--ndk', ndk], env=env, check=True)
     for lib, required in [('linux', ('libharmosail_blocks.so', 'harmosail_set_aot_enabled')),
+                          ('net', ('dsh_tcp_ports',)),
                           ('blocks', ('harmosail_aot_bind_disk', 'harmosail_aot_enters'))]:
         table = subprocess.check_output([ndk/'llvm/bin/llvm-readelf', '--dyn-syms', '-d', '--wide',
                                          output/f'libharmosail_{lib}.so'], text=True)
